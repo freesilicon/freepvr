@@ -55,7 +55,7 @@ void main() {
     float acc = 0.0;
     for (uint block = 0u; block < numBlocks; ++block) {
         float scale = unpackHalf2x16(qScales.scaleBits[row * numBlocks + block]).x;
-        uint wordBase = ((row * numBlocks + block) << 3) + 0u;
+        uint wordBase = (row * numBlocks + block) << 3;
         // Strided within the block: every lane with index < 32 owns one
         // column of this block; the rest contribute 0.0 to subgroupAdd.
         float blockPartial = 0.0;

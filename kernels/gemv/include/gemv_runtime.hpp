@@ -16,6 +16,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -33,6 +34,12 @@ constexpr uint32_t kAccessTransferWrite = 0x00000002u;
 constexpr uint32_t kAccessShaderRead = 0x00000010u;
 constexpr uint32_t kAccessShaderWrite = 0x00000020u;
 }  // namespace vkbits
+
+// Vulkan guarantees maxComputeWorkGroupCount[0] >= 65535 on every conformant
+// implementation. Any single vkCmdDispatch must stay within this floor no
+// matter what the rows-per-ms calibration claims, so the planner caps every
+// slice at this size.
+constexpr uint32_t kMaxGuaranteedWorkgroups = 65535u;
 
 enum class Variant : uint8_t { kBaseline = 0, kVolcanic = 1 };
 
@@ -119,20 +126,36 @@ inline std::vector<SlicePlan> PlanSlices(uint32_t rows, uint32_t cols,
     }
 
     float rowsPerMs = caps.estimatedRowsPerMs;
-    if (rowsPerMs <= 0.0f) {
+    if (!std::isfinite(rowsPerMs) || rowsPerMs < 1.0f) {
         // Conservative default: one row per 256-wide step at 1.5 GHz-class
         // throughput estimate; hosts with a real calibration override it.
+        // Non-finite, non-positive, and sub-row-per-millisecond
+        // calibrations (NaN/Inf/denormals) fall back for the same reason:
+        // they would otherwise poison the slice math below and an
+        // out-of-range float->uint32 cast is undefined behavior. A real
+        // device cannot sustain less than one row per millisecond, so
+        // nothing legitimate is lost by the floor.
         rowsPerMs = 1024.0f;
     }
     // Wider rows cost proportionally more per row.
     const float widthPenalty = static_cast<float>(cols) / 1024.0f;
     const float effRowsPerMs = rowsPerMs / widthPenalty;
-    uint32_t rowsPerSlice = static_cast<uint32_t>(effRowsPerMs * cfg.targetSliceMs);
-    if (rowsPerSlice == 0u) {
-        rowsPerSlice = 1u;
+    // Clamp in float space before casting. An out-of-range or non-finite
+    // float->uint32 conversion is undefined behavior, and an uncapped
+    // rows-per-slice would also emit a single dispatch larger than the
+    // Vulkan-guaranteed workgroup limit. cfg.targetSliceMs is validated the
+    // same way: a NaN/negative target degrades to one row per slice.
+    const float wantRowsPerSlice = effRowsPerMs * cfg.targetSliceMs;
+    uint32_t rowsPerSlice = 1u;
+    if (wantRowsPerSlice >= 1.0f) {
+        if (wantRowsPerSlice >= static_cast<float>(rows)) {
+            rowsPerSlice = rows;
+        } else {
+            rowsPerSlice = static_cast<uint32_t>(wantRowsPerSlice);
+        }
     }
-    if (rowsPerSlice > rows) {
-        rowsPerSlice = rows;
+    if (rowsPerSlice > kMaxGuaranteedWorkgroups) {
+        rowsPerSlice = kMaxGuaranteedWorkgroups;
     }
 
     for (uint32_t offset = 0u; offset < rows;) {
@@ -162,6 +185,9 @@ inline std::vector<SlicePlan> PlanSlices(uint32_t rows, uint32_t cols,
 //
 // Checkpoints record the index of the last FULLY completed slice; resume
 // replays only slices strictly after it, always on the baseline variant.
+// lastCompletedSlice() is only meaningful when hasCheckpoint() is true:
+// before any completion it reads 0 by convention and must be ignored (the
+// zero-completion resume position is slice 0, not slice 1).
 enum class SessionState : uint8_t {
     kReady = 0,
     kHalted = 1,
@@ -219,6 +245,10 @@ class DeviceLostSession {
     SessionState Finish() {
         if (state_ == SessionState::kResumed || state_ == SessionState::kReady) {
             state_ = SessionState::kReady;
+            // A finished session starts fresh: drop the checkpoint so a
+            // stale resume position cannot leak into the next job.
+            lastCompletedSlice_ = 0u;
+            hasCheckpoint_ = false;
             return state_;
         }
         state_ = SessionState::kFailed;

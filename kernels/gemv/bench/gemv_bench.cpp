@@ -18,6 +18,7 @@
 //       --seconds 600 --out receipt.json
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -58,6 +59,36 @@ void PrintUsage(const char* argv0) {
                  argv0);
 }
 
+bool ParseU32(const char* flag, const char* v, uint32_t& out) {
+    // Strict full-string parse: strtoul silently accepts trailing garbage
+    // ("12x" -> 12) and wraps on overflow; both must fail closed here.
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long parsed = std::strtoul(v, &end, 10);
+    if (errno == ERANGE || end == v || *end != '\0' || parsed > 0xFFFFFFFFul) {
+        std::fprintf(stderr, "invalid value for %s: %s\n", flag, v);
+        return false;
+    }
+    out = static_cast<uint32_t>(parsed);
+    return true;
+}
+
+bool ParsePositiveSeconds(const char* v, double& out) {
+    // The sustained loop only breaks when elapsed >= seconds, so a NaN
+    // would loop forever and a non-positive value would emit a hollow
+    // receipt. Reject anything but a finite, strictly positive duration.
+    errno = 0;
+    char* end = nullptr;
+    const double parsed = std::strtod(v, &end);
+    if (errno == ERANGE || end == v || *end != '\0' || !std::isfinite(parsed) ||
+        parsed <= 0.0) {
+        std::fprintf(stderr, "invalid value for --seconds: %s\n", v);
+        return false;
+    }
+    out = parsed;
+    return true;
+}
+
 bool ParseOptions(int argc, char** argv, Options& out) {
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -74,16 +105,13 @@ bool ParseOptions(int argc, char** argv, Options& out) {
             out.shaderDir = v;
         } else if (arg == "--rows") {
             const char* v = needValue("--rows");
-            if (!v) return false;
-            out.rows = static_cast<uint32_t>(std::strtoul(v, nullptr, 10));
+            if (!v || !ParseU32("--rows", v, out.rows)) return false;
         } else if (arg == "--cols") {
             const char* v = needValue("--cols");
-            if (!v) return false;
-            out.cols = static_cast<uint32_t>(std::strtoul(v, nullptr, 10));
+            if (!v || !ParseU32("--cols", v, out.cols)) return false;
         } else if (arg == "--seconds") {
             const char* v = needValue("--seconds");
-            if (!v) return false;
-            out.seconds = std::strtod(v, nullptr);
+            if (!v || !ParsePositiveSeconds(v, out.seconds)) return false;
         } else if (arg == "--out") {
             const char* v = needValue("--out");
             if (!v) return false;

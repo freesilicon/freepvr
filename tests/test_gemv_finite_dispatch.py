@@ -72,6 +72,10 @@ def f32(value: float) -> float:
 
 def q8_row_block(weights: list[int], x: list[float], scale_bits: int) -> tuple[float, int]:
     """One Q8_0 block: returns (dequantized block contribution, int dot)."""
+    if len(weights) != len(x):
+        # zip() below truncates to the shorter side, so an oversized
+        # fixture would silently zero-pad the tail. Fail loudly instead.
+        raise ValueError(f"block fixture length mismatch: {len(weights)} != {len(x)}")
     scale = struct.unpack("e", struct.pack("H", scale_bits & 0xFFFF))[0]
     int_dot = sum(w * xi_int for w, xi_int in zip(weights, _int8(x)))
     acc = 0.0
@@ -87,6 +91,11 @@ def _int8(x: list[float]) -> list[int]:
 def cpu_reference(rows: int, cols: int, weights: list[int],
                   scales: list[int], x: list[float]) -> tuple[list[float], list[int]]:
     """Straightforward Q8_0 matvec in double + int block-dot sums."""
+    if len(weights) != rows * cols or len(scales) != rows * (cols // QB) \
+            or len(x) != cols:
+        # Slicing a short buffer yields short/empty blocks (silently zeros),
+        # so validate fixture sizes up front instead of reading past them.
+        raise ValueError("malformed fixture: buffer lengths do not match rows/cols")
     num_blocks = cols // QB
     out: list[float] = []
     int_sums: list[int] = []
@@ -273,6 +282,66 @@ class TestCpuReferenceEquivalence(unittest.TestCase):
         contrib, int_dot = q8_row_block(weights, x, scale_bits)
         self.assertEqual(int_dot, sum(weights))
         self.assertAlmostEqual(contrib, float(sum(weights)) * 2.0, delta=1e-6)
+
+
+class TestAdversarialReference(unittest.TestCase):
+    """Edge/malformed-fixture hardening for the CPU reference helpers."""
+
+    def test_zero_and_single_element_dims(self) -> None:
+        got, ints = cpu_reference(0, 32, [], [], [1.0] * 32)
+        self.assertEqual(got, [])
+        self.assertEqual(ints, [])
+        # Single row, single block: manual hand-computation.
+        # (Note: round(0.5) == 0 in Python, so a half-step activation has
+        # int_dot 0; integer-valued activations keep the integer path exact.)
+        weights = [1] * 32
+        scales = [struct.unpack("H", struct.pack("e", 2.0))[0]]
+        got, ints = cpu_reference(1, 32, weights, scales, [1.0] * 32)
+        self.assertAlmostEqual(got[0], 32.0 * 1.0 * 2.0, delta=1e-6)
+        self.assertEqual(ints[0], 32)
+
+    def test_extreme_weights_and_zero_activation(self) -> None:
+        scale_bits = struct.unpack("H", struct.pack("e", 1.0))[0]
+        for w in (-128, 127):
+            got, ints = cpu_reference(1, 32, [w] * 32, [scale_bits], [1.0] * 32)
+            self.assertEqual(ints[0], 32 * w)
+            self.assertAlmostEqual(got[0], 32.0 * w, delta=1e-6)
+        got, ints = cpu_reference(1, 32, [127] * 32, [scale_bits], [0.0] * 32)
+        self.assertEqual(got[0], 0.0)
+        self.assertEqual(ints[0], 0)
+
+    def test_nonfinite_and_subnormal_scales(self) -> None:
+        weights = [1] * 32
+        x = [1.0] * 32  # block dot = +32, exactly representable
+        inf_bits = 0x7C00  # fp16 +Inf
+        nan_bits = 0x7E00  # fp16 NaN
+        sub_bits = 0x0001  # smallest positive fp16 subnormal
+        one_bits = struct.unpack("H", struct.pack("e", 1.0))[0]
+
+        got, _ = cpu_reference(1, 32, weights, [inf_bits], x)
+        self.assertTrue(math.isinf(got[0]))
+        got, _ = cpu_reference(1, 32, weights, [nan_bits], x)
+        self.assertTrue(math.isnan(got[0]))
+        got, _ = cpu_reference(1, 32, weights, [sub_bits], x)
+        self.assertTrue(0.0 < got[0] < 1e-5, f"subnormal scale contrib={got[0]}")
+        got, _ = cpu_reference(1, 32, weights, [0x0000], x)
+        self.assertEqual(got[0], 0.0)  # zero scale annihilates the block
+        # Negative scale flips the sign exactly.
+        neg_bits = one_bits | 0x8000
+        got, _ = cpu_reference(1, 32, weights, [neg_bits], x)
+        self.assertAlmostEqual(got[0], -32.0, delta=1e-6)
+
+    def test_malformed_fixtures_fail_loudly(self) -> None:
+        # Undersized weight/scale/activation buffers must raise ValueError,
+        # never silently zero-pad (slicing) or wrap into the next row.
+        with self.assertRaises(ValueError):
+            cpu_reference(2, 64, [0] * 64, [0] * 4, [0.0] * 64)  # need 128 weights
+        with self.assertRaises(ValueError):
+            cpu_reference(1, 64, [0] * 64, [0] * 1, [0.0] * 64)  # need 2 scales
+        with self.assertRaises(ValueError):
+            cpu_reference(1, 64, [0] * 64, [0] * 2, [0.0] * 32)  # need 64 activations
+        with self.assertRaises(ValueError):
+            q8_row_block([1] * 31, [1.0] * 32, 0x3C00)  # block length mismatch
 
 
 class TestRuntimeCpp(unittest.TestCase):

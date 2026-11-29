@@ -23,7 +23,8 @@ access, final slice also fenced to host reads).
 | Static shader audit | `tests.test_gemv_finite_dispatch.TestShaderStaticAudit` | **PASS** — no `while`, atomics, barriers, pipeline-binary requirements; audit-negative fixture included |
 | CPU-reference equivalence | `TestCpuReferenceEquivalence` | **PASS** — max abs err ≤ 1e-5 on exactly-representable inputs; ≤ 1e-4 relative on general random inputs; integer block-dot sums bit-exact |
 | C++ planner/gate/state-machine | `c++ -std=c++17 -Wall -Wextra -Werror … gemv_runtime_test.cpp && ./build/gemv_runtime_test` | **PASS all checks** (gating fallbacks, <8ms slice budget, barrier descriptors, device-lost halt/teardown/resume on baseline after last checkpoint) |
-| Python suite | `python3 -m unittest tests.test_gemv_finite_dispatch -v` | **PASS 11/11** (compiles shaders + C++ when tools are present, skips cleanly otherwise) |
+| Python suite | `python3 -m unittest tests.test_gemv_finite_dispatch -v` | **PASS 15/15** (compiles shaders + C++ when tools are present, skips cleanly otherwise) |
+| Adversarial hardening | hostile calibrations (NaN/Inf/denormal/1e30), UINT32_MAX rows, 65535 dispatch ceiling, `--seconds nan` rejection, stale-checkpoint reset, malformed-fixture `ValueError`s, ASan+UBSan host runs | **PASS** (this hardening commit; UBSan abort reproduced pre-fix is clean post-fix) |
 | Bench runner syntax | compiled warning-clean against a stub Vulkan header | **PASS**; emits schema-conformant `freesilicon.gemv-bench.v1` receipt; full link runs in CI with real headers |
 | Repo audit | `./scripts/clean-room-audit.sh` | **0 violations** |
 

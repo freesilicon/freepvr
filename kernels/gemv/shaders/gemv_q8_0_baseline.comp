@@ -48,7 +48,7 @@ void main() {
     float acc = 0.0;
     for (uint block = 0u; block < numBlocks; ++block) {
         float scale = unpackHalf2x16(qScales.scaleBits[row * numBlocks + block]).x;
-        uint wordBase = ((row * numBlocks + block) << 3) + 0u;
+        uint wordBase = (row * numBlocks + block) << 3;
         float blockAcc = 0.0;
         for (uint laneWord = 0u; laneWord < 8u; ++laneWord) {
             uint word = qWeights.wWords[wordBase + laneWord];
