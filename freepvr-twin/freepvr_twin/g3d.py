@@ -33,7 +33,29 @@ def _to_u32_list(data: Any) -> List[int]:
         if len(data) % 4 != 0:
             raise ValueError(f"byte stream length {len(data)} not a multiple of 4")
         return list(struct.unpack(f"<{len(data) // 4}I", data))
-    return [int(x) & 0xFFFFFFFF for x in data]
+    if isinstance(data, str):
+        raise ValueError("string is not a valid dword stream")
+    if not isinstance(data, (list, tuple)):
+        raise ValueError(f"invalid dword stream type {type(data).__name__}")
+    out: List[int] = []
+    for x in data:
+        if isinstance(x, float):
+            if not float(x).is_integer():
+                raise ValueError(f"non-integer dword {x!r} in stream")
+            out.append(int(x) & 0xFFFFFFFF)
+        elif isinstance(x, bool):
+            out.append(int(x) & 0xFFFFFFFF)
+        elif isinstance(x, int):
+            try:
+                out.append(int(x) & 0xFFFFFFFF)
+            except (TypeError, OverflowError, ValueError) as exc:
+                raise ValueError(f"invalid dword {x!r}: {exc}") from exc
+        else:
+            try:
+                out.append(int(x) & 0xFFFFFFFF)  # type: ignore[arg-type]
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise ValueError(f"invalid dword {x!r}: {exc}") from exc
+    return out
 
 
 def _to_u64_list(data: Any) -> List[int]:
@@ -41,7 +63,29 @@ def _to_u64_list(data: Any) -> List[int]:
         if len(data) % 8 != 0:
             raise ValueError(f"byte stream length {len(data)} not a multiple of 8")
         return list(struct.unpack(f"<{len(data) // 8}Q", data))
-    return [int(x) & 0xFFFFFFFFFFFFFFFF for x in data]
+    if isinstance(data, str):
+        raise ValueError("string is not a valid qword stream")
+    if not isinstance(data, (list, tuple)):
+        raise ValueError(f"invalid qword stream type {type(data).__name__}")
+    out: List[int] = []
+    for x in data:
+        if isinstance(x, float):
+            if not float(x).is_integer():
+                raise ValueError(f"non-integer qword {x!r} in stream")
+            out.append(int(x) & 0xFFFFFFFFFFFFFFFF)
+        elif isinstance(x, bool):
+            out.append(int(x) & 0xFFFFFFFFFFFFFFFF)
+        elif isinstance(x, int):
+            try:
+                out.append(int(x) & 0xFFFFFFFFFFFFFFFF)
+            except (TypeError, OverflowError, ValueError) as exc:
+                raise ValueError(f"invalid qword {x!r}: {exc}") from exc
+        else:
+            try:
+                out.append(int(x) & 0xFFFFFFFFFFFFFFFF)  # type: ignore[arg-type]
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise ValueError(f"invalid qword {x!r}: {exc}") from exc
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -91,7 +135,7 @@ def validate_vdm_stream(
     ok = True
     try:
         words = _to_u32_list(words_in)
-    except ValueError as exc:
+    except (ValueError, TypeError, OverflowError, AttributeError) as exc:
         _err(diags, "VDMMI_UNALIGNED_STREAM", str(exc), offset=0)
         checks["vdm_ok"] = False
         return
@@ -208,10 +252,16 @@ def validate_ppp_3d(
     screen_height: int = 0,
 ) -> None:
     """3D PPP validator: header word-count, viewport/clip/ISP/region/stream-out invariants."""
-    validate_ppp_state(words_in, diags, checks, pixel_shader_table=pixel_shader_table)
+    try:
+        _words_probe = _to_u32_list(words_in)
+    except (ValueError, TypeError, OverflowError, AttributeError) as exc:
+        _err(diags, "PPP_UNALIGNED_STREAM", str(exc), offset=0)
+        checks["ppp_ok"] = False
+        return
+    validate_ppp_state(_words_probe, diags, checks, pixel_shader_table=pixel_shader_table)
     try:
         words = _to_u32_list(words_in)
-    except ValueError:
+    except (ValueError, TypeError, OverflowError, AttributeError):
         return
     if not words:
         return
@@ -255,39 +305,89 @@ def validate_ppp_3d(
 def validate_isp_3d(spec: Dict[str, Any], diags: List[Diagnostic], checks: Dict[str, Any]) -> None:
     """3D ISP validator: S7_TOP ISP_CTL, ISP_AA/TE_AA consistency, ZLS depth/stencil invariants."""
     ok = True
-    isp = spec.get("isp", {}) if isinstance(spec, dict) else {}
+    if not isinstance(spec, dict):
+        _err(diags, "ISP_3D_BAD_SPEC", "ISP spec must be a dict", field="isp")
+        checks["isp_3d_ok"] = False
+        return
+    isp = spec.get("isp", {})
+    if isp is None:
+        _err(diags, "ISP_3D_BAD_SPEC", "ISP spec is None", field="isp")
+        checks["isp_3d_ok"] = False
+        return
+    if not isinstance(isp, dict):
+        _err(diags, "ISP_3D_BAD_SPEC", f"ISP spec type {type(isp).__name__} is not a dict", field="isp")
+        checks["isp_3d_ok"] = False
+        return
+
+    def _safe_int(v: Any) -> Optional[int]:
+        try:
+            if isinstance(v, bool):
+                return int(v)
+            if isinstance(v, float) and not float(v).is_integer():
+                raise ValueError("non-integer")
+            return int(v) & 0xFFFFFFFF if isinstance(v, (int, float)) and not isinstance(v, bool) else int(v)
+        except (TypeError, ValueError):
+            return None
+
+    def _need_int(key: str, val: Any) -> Optional[int]:
+        r = _safe_int(val)
+        if r is None:
+            _err(diags, "ISP_3D_BAD_TYPE", f"ISP {key}={val!r} is not an integer", field=f"isp.{key}")
+            return None
+        return r
+
     if "isp_ctl" in isp:
-        ctl = int(isp["isp_ctl"]) & 0xFFFFFFFF
-        tiles = (ctl >> 16) & 0xFFFF
-        mode = ctl & 0xFFFF
-        if tiles == 0:
-            _err(diags, "ISP_CTL_ZERO_TILES", "CR_ISP_CTL tiles_in_flight is 0", field="CR_ISP_CTL")
+        ctl_raw = _need_int("isp_ctl", isp["isp_ctl"])
+        if ctl_raw is None:
             ok = False
-        if tiles > 1024:
-            _err(diags, "ISP_CTL_TILES_OOB", f"tiles_in_flight={tiles} exceeds 1024-tile max", field="CR_ISP_CTL")
-            ok = False
-    if "isp_aa" in isp and "te_aa" in isp:
-        aa = int(isp["isp_aa"])
-        te = int(isp["te_aa"])
-        if aa <= 3 and te in TE_AA_MAP.values():
-            samples = 1 << aa
-            if TE_AA_MAP.get(samples) != te:
-                _err(diags, "ISP_AA_TE_AA_MISMATCH", f"ISP_AA mode {aa} ({samples}x) inconsistent with TE_AA {te} (expected {TE_AA_MAP.get(samples)})", field="ISP_AA/TE_AA")
+        else:
+            ctl = ctl_raw & 0xFFFFFFFF
+            tiles = (ctl >> 16) & 0xFFFF
+            mode = ctl & 0xFFFF
+            if tiles == 0:
+                _err(diags, "ISP_CTL_ZERO_TILES", "CR_ISP_CTL tiles_in_flight is 0", field="CR_ISP_CTL")
                 ok = False
-    if "isp_zlsctl" in isp:
-        z = int(isp["isp_zlsctl"]) & 0xFFFFFFFF
-        zstore, zload = bool((z >> 9) & 1), bool((z >> 8) & 1)
-        sstore, sload = bool((z >> 13) & 1), bool((z >> 12) & 1)
-        zformat = (z >> 17) & 0x3
-        if (zstore or zload) and zformat not in (0, 1, 2, 3):
-            _err(diags, "ISP_ZLSCTL_ZFORMAT_INVALID", f"zformat={zformat} invalid with depth store/load enabled", field="ISP_ZLSCTL")
+            if tiles > 1024:
+                _err(diags, "ISP_CTL_TILES_OOB", f"tiles_in_flight={tiles} exceeds 1024-tile max", field="CR_ISP_CTL")
+                ok = False
+    if "isp_aa" in isp and "te_aa" in isp:
+        aa_raw = _need_int("isp_aa", isp["isp_aa"])
+        te_raw = _need_int("te_aa", isp["te_aa"])
+        if aa_raw is None or te_raw is None:
             ok = False
-        if (sstore or sload) and zformat == 0 and False:
-            pass  # stencil without depth is legal on some paths; no check
+        else:
+            aa, te = aa_raw, te_raw
+            if not (0 <= aa <= 3):
+                _err(diags, "ISP_AA_INVALID", f"CR_ISP_AA={aa} out of range 0..3", field="CR_ISP_AA")
+                ok = False
+            elif te not in TE_AA_MAP.values():
+                # TE invalid handled by base validator, but also ensure mismatch path not taken
+                pass
+            else:
+                samples = 1 << aa
+                if TE_AA_MAP.get(samples) != te:
+                    _err(diags, "ISP_AA_TE_AA_MISMATCH", f"ISP_AA mode {aa} ({samples}x) inconsistent with TE_AA {te} (expected {TE_AA_MAP.get(samples)})", field="ISP_AA/TE_AA")
+                    ok = False
+    if "isp_zlsctl" in isp:
+        z_raw = _need_int("isp_zlsctl", isp["isp_zlsctl"])
+        if z_raw is None:
+            ok = False
+        else:
+            z = z_raw & 0xFFFFFFFF
+            zstore, zload = bool((z >> 9) & 1), bool((z >> 8) & 1)
+            sstore, sload = bool((z >> 13) & 1), bool((z >> 12) & 1)
+            zformat = (z >> 17) & 0x3
+            # zformat is 2-bit (0..3) so within range by construction; depth store/load with any format is legal.
+            # Stencil without depth is legal on some paths; no check.
+            pass
     # reuse PBE/ISP/ZLS base checks (clip, AA range, screen reserved) via validate_pbe_isp_zls
     sub_diags: List[Diagnostic] = []
     sub_checks: Dict[str, Any] = {}
-    validate_pbe_isp_zls({"isp": isp} if "isp" in spec else {}, sub_diags, sub_checks)
+    try:
+        validate_pbe_isp_zls({"isp": isp} if "isp" in spec else {}, sub_diags, sub_checks)
+    except (TypeError, ValueError, AttributeError, OverflowError) as exc:
+        _err(diags, "ISP_3D_BAD_SPEC", f"ISP base validation failed: {exc}")
+        ok = False
     for d in sub_diags:
         diags.append(d)
         if d.severity == "error":
@@ -298,17 +398,27 @@ def validate_isp_3d(spec: Dict[str, Any], diags: List[Diagnostic], checks: Dict[
 def validate_pbe_3d(pbe: Dict[str, Any], diags: List[Diagnostic], checks: Dict[str, Any]) -> None:
     """3D PBE validator: PBE_WORD0..7 descriptors (3 state + 3 reg QWORDs, plus stride/format/clip/OOB)."""
     ok = True
+    if not isinstance(pbe, dict):
+        _err(diags, "PBE_3D_BAD_SPEC", f"PBE spec type {type(pbe).__name__} is not a dict", field="pbe")
+        checks["pbe_3d_ok"] = False
+        return
     sub_diags: List[Diagnostic] = []
     sub_checks: Dict[str, Any] = {}
-    validate_pbe_isp_zls({"pbe": pbe}, sub_diags, sub_checks)
+    try:
+        validate_pbe_isp_zls({"pbe": pbe}, sub_diags, sub_checks)
+    except (TypeError, ValueError, AttributeError, OverflowError) as exc:
+        _err(diags, "PBE_3D_BAD_SPEC", f"PBE base validation failed: {exc}")
+        ok = False
     for d in sub_diags:
         diags.append(d)
         if d.severity == "error":
             ok = False
     try:
-        sw = _to_u32_list(pbe.get("state_words", []))
-        rw = _to_u64_list(pbe.get("reg_words", []))
-    except ValueError as exc:
+        _bad_sw = pbe.get("state_words", [])
+        _bad_rw = pbe.get("reg_words", [])
+        sw = _to_u32_list(_bad_sw)
+        rw = _to_u64_list(_bad_rw)
+    except (ValueError, TypeError, OverflowError, AttributeError) as exc:
         _err(diags, "PBE_3D_UNALIGNED", str(exc))
         checks["pbe_3d_ok"] = False
         return
@@ -338,15 +448,30 @@ def validate_pbe_3d(pbe: Dict[str, Any], diags: List[Diagnostic], checks: Dict[s
         max_x = (rw1 >> 32) & 0xFFFF
         min_y = (rw1 >> 16) & 0xFFFF
         max_y = rw1 & 0xFFFF
-        fb_w = int(pbe.get("fb_width", 32768))
-        fb_h = int(pbe.get("fb_height", 32768))
+        try:
+            fb_w = int(pbe.get("fb_width", 32768))
+            fb_h = int(pbe.get("fb_height", 32768))
+        except (TypeError, ValueError, AttributeError) as exc:
+            _err(diags, "PBE_3D_BAD_FB", f"PBE fb_width/fb_height invalid: {exc}", field="pbe.fb")
+            checks["pbe_3d_ok"] = False
+            return
         if max_x >= fb_w or max_y >= fb_h:
             _err(diags, "PBE_TILE_OOB", f"PBE clip ({min_x}..{max_x},{min_y}..{max_y}) exceeds framebuffer {fb_w}x{fb_h} (out-of-bounds tile write)", field="PBE_CLIP")
             ok = False
-        # byte-size OOB: stride_bytes * height exceeds 48-bit VA window upper bound
-        if stride and (stride * (fb_h // 32 + 1)) >= (1 << 48):
-            _err(diags, "PBE_SURFACE_OOB", "PBE surface byte extent exceeds 48-bit VA window", field="PBE_SURFACE")
-            ok = False
+        # Surface VA-overflow: va + stride * height must stay within 48-bit VA window.
+        _va0 = sw[0] & 0xFFFFFFFF
+        _va1 = (sw[1] >> 0) & 0x1FFF
+        _va_top = ((sw[1] >> 13) & 1)
+        va = _va0 | (_va1 << 32) | (_va_top << 47)
+        if stride:
+            try:
+                surface_bytes = stride * max(1, fb_h)
+                if va + surface_bytes >= (1 << 48):
+                    _err(diags, "PBE_SURFACE_OOB", "PBE surface byte extent exceeds 48-bit VA window", field="PBE_SURFACE")
+                    ok = False
+            except OverflowError:
+                _err(diags, "PBE_SURFACE_OOB", "PBE surface overflow", field="PBE_SURFACE")
+                ok = False
     checks["pbe_3d_ok"] = ok
 
 
@@ -364,9 +489,32 @@ def validate_3d_job_bundle(
     t0 = time.perf_counter()
     diags: List[Diagnostic] = []
     checks: Dict[str, Any] = {}
-    geom = payload.get("geom", {}) if isinstance(payload.get("geom"), dict) else {}
-    frag = payload.get("frag", {}) if isinstance(payload.get("frag"), dict) else {}
-    hwrt = payload.get("hwrt", {}) if isinstance(payload.get("hwrt"), dict) else {}
+    if not isinstance(payload, dict):
+        _err(diags, "FREECS_EMPTY_PAYLOAD", "3D job bundle payload must be a dict")
+        eval_ms = (time.perf_counter() - t0) * 1000.0
+        return make_verdict(
+            domain="freecs",
+            target=target,
+            workload=workload,
+            passed=False,
+            eval_ms=eval_ms,
+            checks=checks,
+            diagnostics=diags,
+            fault_reason=diags[0].code + ": " + diags[0].message if diags else None,
+            fault_severity=1.0,
+        )
+    geom_raw = payload.get("geom")
+    frag_raw = payload.get("frag")
+    hwrt_raw = payload.get("hwrt")
+    if geom_raw is not None and not isinstance(geom_raw, dict):
+        _err(diags, "FREECS_BAD_SECTION", "geom must be a dict")
+    if frag_raw is not None and not isinstance(frag_raw, dict):
+        _err(diags, "FREECS_BAD_SECTION", "frag must be a dict")
+    if hwrt_raw is not None and not isinstance(hwrt_raw, dict):
+        _err(diags, "FREECS_BAD_SECTION", "hwrt must be a dict")
+    geom = geom_raw if isinstance(geom_raw, dict) else {}
+    frag = frag_raw if isinstance(frag_raw, dict) else {}
+    hwrt = hwrt_raw if isinstance(hwrt_raw, dict) else {}
 
     if not geom and not frag and not hwrt:
         _err(diags, "FREECS_EMPTY_PAYLOAD", "3D job bundle missing GEOM/FRAG/HWRT sections")
@@ -377,48 +525,96 @@ def validate_3d_job_bundle(
         from .freecs import validate_dce_stream
 
         dce = geom["dce"]
-        if isinstance(dce, dict):
-            validate_dce_stream(dce["qwords"], diags, checks, handle_entries=dce.get("handle_entries"), draw_arg_descs=dce.get("draw_arg_descs"))
+        if dce is None:
+            _err(diags, "DCE_MISSING_QWORDS", "DCE spec is None")
+        elif isinstance(dce, dict):
+            qwords = dce.get("qwords")
+            if qwords is None:
+                _err(diags, "DCE_MISSING_QWORDS", "DCE dict missing qwords")
+            else:
+                validate_dce_stream(qwords, diags, checks, handle_entries=dce.get("handle_entries"), draw_arg_descs=dce.get("draw_arg_descs"))
         else:
             validate_dce_stream(dce, diags, checks)
     if "ppp" in geom:
-        validate_ppp_3d(
-            geom["ppp"].get("words", []) if isinstance(geom["ppp"], dict) else geom["ppp"],
-            diags,
-            checks,
-            pixel_shader_table=geom["ppp"].get("pixel_shader_table") if isinstance(geom["ppp"], dict) else None,
-            screen_width=int(geom["ppp"].get("screen_width", 0)) if isinstance(geom["ppp"], dict) else 0,
-            screen_height=int(geom["ppp"].get("screen_height", 0)) if isinstance(geom["ppp"], dict) else 0,
-        )
-    if "isp" in frag or "isp" in payload:
-        validate_isp_3d({"isp": frag.get("isp", payload.get("isp", {}))}, diags, checks)
-    if "pbe" in frag or "pbe" in payload:
-        validate_pbe_3d(frag.get("pbe", payload.get("pbe", {})), diags, checks)
+        ppp_raw = geom["ppp"]
+        if ppp_raw is None:
+            _err(diags, "PPP_EMPTY", "PPP spec is None")
+        elif isinstance(ppp_raw, dict):
+            try:
+                sw = int(ppp_raw.get("screen_width", 0))
+                sh = int(ppp_raw.get("screen_height", 0))
+            except (TypeError, ValueError):
+                _err(diags, "PPP_BAD_SCREEN_SIZE", "screen_width/height must be integers")
+                sw, sh = 0, 0
+            validate_ppp_3d(
+                ppp_raw.get("words", []),
+                diags,
+                checks,
+                pixel_shader_table=ppp_raw.get("pixel_shader_table"),
+                screen_width=sw,
+                screen_height=sh,
+            )
+        else:
+            validate_ppp_3d(ppp_raw, diags, checks, pixel_shader_table=None, screen_width=0, screen_height=0)
+    if ("isp" in frag and frag.get("isp") is not None) or ("isp" in payload and payload.get("isp") is not None):
+        # Prefer frag isp, fall back to payload isp; None/missing handled above
+        isp_val = frag.get("isp") if frag.get("isp") is not None else payload.get("isp", {})
+        validate_isp_3d({"isp": isp_val if isp_val is not None else {}}, diags, checks)
+    elif ("isp" in frag and frag.get("isp") is None) or ("isp" in payload and payload.get("isp") is None):
+        _err(diags, "ISP_3D_BAD_SPEC", "ISP spec is None")
+    if ("pbe" in frag and frag.get("pbe") is not None) or ("pbe" in payload and payload.get("pbe") is not None):
+        pbe_val = frag.get("pbe") if frag.get("pbe") is not None else payload.get("pbe", {})
+        validate_pbe_3d(pbe_val if isinstance(pbe_val, dict) else pbe_val, diags, checks)
+    elif ("pbe" in frag and frag.get("pbe") is None) or ("pbe" in payload and payload.get("pbe") is None):
+        _err(diags, "PBE_3D_BAD_SPEC", "PBE spec is None")
     if "zls_v2" in frag or "zls_v2" in payload:
-        zls = frag.get("zls_v2", payload.get("zls_v2", {}))
-        sub_diags: List[Diagnostic] = []
-        sub_checks: Dict[str, Any] = {}
-        validate_pbe_isp_zls({"zls_v2": zls}, sub_diags, sub_checks)
-        for d in sub_diags:
-            diags.append(d)
+        zls = frag.get("zls_v2", payload.get("zls_v2"))
+        if zls is None:
+            _err(diags, "ZLS_BAD_SPEC", "ZLS spec is None")
+        else:
+            sub_diags: List[Diagnostic] = []
+            sub_checks: Dict[str, Any] = {}
+            try:
+                validate_pbe_isp_zls({"zls_v2": zls}, sub_diags, sub_checks)
+            except (TypeError, ValueError, AttributeError, OverflowError) as exc:
+                _err(diags, "ZLS_BAD_SPEC", f"ZLS base validation failed: {exc}")
+            for d in sub_diags:
+                diags.append(d)
 
     # HWRT / shader metadata: optional USC word streams validated for G4.3 sequencing
     shaders = payload.get("shaders", {}) if isinstance(payload.get("shaders"), dict) else {}
-    vs_words = shaders.get("vs_words") or hwrt.get("vs_words")
-    fs_words = shaders.get("fs_words") or hwrt.get("fs_words")
+    vs_words_raw = shaders.get("vs_words")
+    if vs_words_raw is None:
+        vs_words_raw = hwrt.get("vs_words")
+    fs_words_raw = shaders.get("fs_words")
+    if fs_words_raw is None:
+        fs_words_raw = hwrt.get("fs_words")
+    vs_words = vs_words_raw
+    fs_words = fs_words_raw
     if vs_words is not None:
         from .freeusc_sim import validate_uvsw_sequence
 
-        ok_vs, _ = validate_uvsw_sequence(vs_words, diags)
-        checks["vs_uvsw_ok"] = ok_vs
+        try:
+            ok_vs, _ = validate_uvsw_sequence(vs_words, diags)
+            checks["vs_uvsw_ok"] = ok_vs
+        except (TypeError, ValueError, AttributeError, OverflowError) as exc:
+            _err(diags, "USC_DECODE_ERROR", f"VS validation failed: {exc}")
+            checks["vs_uvsw_ok"] = False
     if fs_words is not None:
         from .freeusc_sim import validate_emitpix_sequence, validate_smp
 
-        ok_fs, _ = validate_emitpix_sequence(fs_words, diags)
-        checks["fs_emitpix_ok"] = ok_fs
-        if any(True for _ in [0]):
+        try:
+            ok_fs, _ = validate_emitpix_sequence(fs_words, diags)
+            checks["fs_emitpix_ok"] = ok_fs
+        except (TypeError, ValueError, AttributeError, OverflowError) as exc:
+            _err(diags, "USC_DECODE_ERROR", f"FS emitpix validation failed: {exc}")
+            checks["fs_emitpix_ok"] = False
+        try:
             ok_smp, _ = validate_smp(fs_words, diags)
             checks["fs_smp_ok"] = ok_smp
+        except (TypeError, ValueError, AttributeError, OverflowError) as exc:
+            _err(diags, "USC_DECODE_ERROR", f"FS SMP validation failed: {exc}")
+            checks["fs_smp_ok"] = False
 
     errors = [d for d in diags if d.severity == "error"]
     passed = len(errors) == 0

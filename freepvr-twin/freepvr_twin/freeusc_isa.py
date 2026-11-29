@@ -777,26 +777,128 @@ def decode_stream(words: Sequence[int]) -> Tuple[List[DecodedInst], List[str]]:
     """Frame and decode a Volcanic USC dword stream strictly per hardware ISA spec."""
     insts: List[DecodedInst] = []
     errors: List[str] = []
-    n = len(words)
+    # FAIL-CLOSED type validation: malformed stream type/value is a decode error, never an exception.
+    if words is None or isinstance(words, (str, bytes, bytearray, dict, int, float, bool)):
+        errors.append(f"invalid USC stream type {type(words).__name__}")
+        return insts, errors
+    try:
+        n = len(words)  # type: ignore[arg-type]
+    except TypeError:
+        errors.append(f"invalid USC stream type {type(words).__name__}")
+        return insts, errors
+    if not isinstance(words, (list, tuple)):
+        # Accept any sized sequence but store a tuple snapshot for safe indexing
+        try:
+            words = list(words)  # type: ignore[call-arg]
+            n = len(words)
+        except TypeError:
+            errors.append("invalid USC stream type")
+            return insts, errors
     pc = 0
     while pc < n:
-        w0 = int(words[pc]) & 0xFFFFFFFF
+        try:
+            _w0_raw = words[pc]  # type: ignore[index]
+        except Exception as exc:
+            errors.append(f"@{pc}: unreadable dword: {exc}")
+            break
+        if isinstance(_w0_raw, float):
+            if not float(_w0_raw).is_integer():
+                errors.append(f"@{pc}: non-integer dword {_w0_raw!r}")
+                break
+            _w0_raw = int(_w0_raw)
+        try:
+            if isinstance(_w0_raw, bool):
+                _w0_raw = int(_w0_raw)
+            if not isinstance(_w0_raw, int):
+                # Try int() for int-like objects (e.g. numpy ints) but reject str/list/dict
+                if isinstance(_w0_raw, (str, list, dict)):
+                    raise ValueError(f"invalid dword type {type(_w0_raw).__name__}")
+                _w0_raw = int(_w0_raw)  # type: ignore[arg-type]
+        except (TypeError, ValueError, OverflowError) as exc:
+            errors.append(f"@{pc}: invalid dword {words[pc]!r}: {exc}")
+            break
+        w0 = int(_w0_raw) & 0xFFFFFFFF
         fam = classify_w0(w0)
         if fam == "INVALID":
             errors.append(f"@{pc}: invalid W0[6:0] prefix 0x{w0 & 0x7F:02x} (W0=0x{w0:08x})")
             break
         max_w, defs = FAMILY_SPEC[fam]
         end = pc
-        while end < n and (end - pc) < 4 and not (words[end] & EOI_BIT):
+        # Find EOI within 4 dwords, with per-dword type check
+        while end < n and (end - pc) < 4:
+            try:
+                _e_raw = words[end]  # type: ignore[index]
+                if isinstance(_e_raw, float) and not float(_e_raw).is_integer():
+                    raise ValueError("non-integer")
+                if not isinstance(_e_raw, (int, bool)):
+                    if isinstance(_e_raw, (str, list, dict)):
+                        raise ValueError(f"invalid dword type {type(_e_raw).__name__}")
+                    _e_raw = int(_e_raw)  # type: ignore[arg-type]
+                if int(_e_raw) & EOI_BIT:
+                    break
+            except (TypeError, ValueError, OverflowError) as exc:
+                errors.append(f"@{end}: invalid dword {words[end]!r}: {exc}")
+                end = n  # force unterminated path
+                break
             end += 1
-        if end >= n or not (words[end] & EOI_BIT):
+            # re-evaluate loop condition naturally
+            if end < n and (end - pc) >= 4:
+                break
+            if end < n:
+                # Peek if current end still needs scanning; the while condition will handle
+                pass
+            else:
+                break
+            # Need to continue scanning: if we broke at EOI, loop ends; else continue
+            # Re-implement scan correctly: check current 'end' after increment for EOI
+            # To avoid complexity, fall back to simple scan recomputed below
+        # Recompute EOI scan deterministically (simple, safe)
+        try:
+            eoi_found = False
+            for _i in range(pc, min(n, pc + 4)):
+                _v = words[_i]  # type: ignore[index]
+                if isinstance(_v, float):
+                    if not float(_v).is_integer():
+                        raise ValueError("non-integer dword in packet")
+                    _v = int(_v)
+                if not isinstance(_v, (int, bool)):
+                    if isinstance(_v, (str, list, dict)):
+                        raise ValueError(f"invalid dword type {type(_v).__name__}")
+                    _v = int(_v)  # type: ignore[arg-type]
+                if int(_v) & EOI_BIT:
+                    end = _i
+                    eoi_found = True
+                    break
+            else:
+                end = min(n, pc + 4)
+                eoi_found = False
+        except (TypeError, ValueError, OverflowError) as exc:
+            errors.append(f"@{pc}: invalid dword in packet: {exc}")
+            break
+        if not eoi_found or end >= n:
             errors.append(f"@{pc}: unterminated {fam} packet (no EOI bit 31 within 4 dwords)")
             break
         length = (end - pc) + 1
         if length > max_w:
             errors.append(f"@{pc}: {fam} packet length {length} exceeds max_words {max_w}")
             break
-        raw = tuple(int(words[pc + i]) & 0xFFFFFFFF for i in range(length))
+        try:
+            _raw_list = []
+            for _i in range(length):
+                _rv = words[pc + _i]  # type: ignore[index]
+                if isinstance(_rv, float):
+                    if not float(_rv).is_integer():
+                        raise ValueError("non-integer")
+                    _rv = int(_rv)
+                if not isinstance(_rv, (int, bool)):
+                    if isinstance(_rv, (str, list, dict)):
+                        raise ValueError(f"invalid dword type {type(_rv).__name__}")
+                    _rv = int(_rv)  # type: ignore[arg-type]
+                _raw_list.append(int(_rv) & 0xFFFFFFFF)
+            raw = tuple(_raw_list)
+        except (TypeError, ValueError) as exc:
+            errors.append(f"@{pc}: invalid dword in packet: {exc}")
+            break
         w = [(raw[i] & PAYLOAD_MASK) if i < length else defs[i] for i in range(4)]
 
         try:

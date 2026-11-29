@@ -96,7 +96,29 @@ def _to_u32_list(data: Any) -> List[int]:
         if len(data) % 4 != 0:
             raise ValueError(f"byte stream length {len(data)} not a multiple of 4")
         return list(struct.unpack(f"<{len(data) // 4}I", data))
-    return [int(x) & 0xFFFFFFFF for x in data]
+    if isinstance(data, str):
+        raise ValueError("string is not a valid dword stream")
+    if not isinstance(data, (list, tuple)):
+        raise ValueError(f"invalid dword stream type {type(data).__name__}")
+    out: List[int] = []
+    for x in data:
+        if isinstance(x, float):
+            if not float(x).is_integer():
+                raise ValueError(f"non-integer dword {x!r} in stream")
+            out.append(int(x) & 0xFFFFFFFF)
+        elif isinstance(x, bool):
+            out.append(int(x) & 0xFFFFFFFF)
+        elif isinstance(x, int):
+            try:
+                out.append(int(x) & 0xFFFFFFFF)
+            except (TypeError, OverflowError, ValueError) as exc:
+                raise ValueError(f"invalid dword {x!r}: {exc}") from exc
+        else:
+            try:
+                out.append(int(x) & 0xFFFFFFFF)  # type: ignore[arg-type]
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise ValueError(f"invalid dword {x!r}: {exc}") from exc
+    return out
 
 
 def _to_u64_list(data: Any) -> List[int]:
@@ -104,7 +126,29 @@ def _to_u64_list(data: Any) -> List[int]:
         if len(data) % 8 != 0:
             raise ValueError(f"byte stream length {len(data)} not a multiple of 8")
         return list(struct.unpack(f"<{len(data) // 8}Q", data))
-    return [int(x) & 0xFFFFFFFFFFFFFFFF for x in data]
+    if isinstance(data, str):
+        raise ValueError("string is not a valid qword stream")
+    if not isinstance(data, (list, tuple)):
+        raise ValueError(f"invalid qword stream type {type(data).__name__}")
+    out: List[int] = []
+    for x in data:
+        if isinstance(x, float):
+            if not float(x).is_integer():
+                raise ValueError(f"non-integer qword {x!r} in stream")
+            out.append(int(x) & 0xFFFFFFFFFFFFFFFF)
+        elif isinstance(x, bool):
+            out.append(int(x) & 0xFFFFFFFFFFFFFFFF)
+        elif isinstance(x, int):
+            try:
+                out.append(int(x) & 0xFFFFFFFFFFFFFFFF)
+            except (TypeError, OverflowError, ValueError) as exc:
+                raise ValueError(f"invalid qword {x!r}: {exc}") from exc
+        else:
+            try:
+                out.append(int(x) & 0xFFFFFFFFFFFFFFFF)  # type: ignore[arg-type]
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise ValueError(f"invalid qword {x!r}: {exc}") from exc
+    return out
 
 
 def _err(diags: List[Diagnostic], code: str, message: str, offset: Any = None, field: Optional[str] = None) -> None:
