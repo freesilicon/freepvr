@@ -60,3 +60,35 @@ jobs:
           python3 tools/freeusc/gen_spirv_probes.py \
             --out-dir build/spirv-check \
             --target-env vulkan1.2
+
+  ota-canary:
+    name: DXT/CXTP OTA Canary (Issue #10)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build C++17 canary host + unit tests
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror \
+            -Icanary/include -o /tmp/ota_canary_host canary/src/canary_host.cpp
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror \
+            -Icanary/include -o /tmp/ota_canary_tests canary/tests/ota_canary_tests.cpp
+          /tmp/ota_canary_tests
+
+      - name: ASan/UBSan C++ canary tests
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -Icanary/include -o /tmp/ota_canary_tests_asan canary/tests/ota_canary_tests.cpp
+          /tmp/ota_canary_tests_asan
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -Icanary/include -o /tmp/ota_canary_host_asan canary/src/canary_host.cpp
+          /tmp/ota_canary_host_asan --seed 42 --vectors 64 --dispatches 4 --reuse slot_reuse > /dev/null
+
+      - name: Run Python canary wrapper self-test and extension scan
+        run: |
+          python3 canary/src/ota_canary.py --self-test
+          python3 canary/src/ota_canary.py --check-extensions
+
+      - name: Run OTA canary unittest suite
+        run: |
+          python3 -m unittest tests.test_ota_canary -v

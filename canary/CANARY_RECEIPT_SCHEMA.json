@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://freepvr.local/schemas/canary-receipt-v1.json",
+  "title": "DXT/CXTP OTA correctness canary receipt",
+  "description": "Structured verdict emitted by the OTA correctness & regression canary after public seeded vectors run across fresh-buffer and slot-reuse dispatches. Host lane leaves driver fields null; the stock-Android device lane fills them.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema_version",
+    "canary_version",
+    "pass",
+    "config",
+    "device",
+    "results",
+    "extensions"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "freepvr.canary.v1"
+    },
+    "canary_version": {
+      "type": "string"
+    },
+    "pass": {
+      "type": "boolean",
+      "description": "True only when every enabled variant/mode matched its CPU reference."
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "seed",
+        "vector_count",
+        "dispatch_count_per_variant",
+        "buffer_reuse_mode",
+        "tolerance_abs",
+        "tolerance_rel"
+      ],
+      "properties": {
+        "seed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "vector_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "dispatch_count_per_variant": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "buffer_reuse_mode": {
+          "type": "string",
+          "enum": [
+            "fresh_buffer",
+            "slot_reuse",
+            "slot_reuse_stress"
+          ]
+        },
+        "tolerance_abs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "tolerance_rel": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "device": {
+      "type": "object",
+      "required": [
+        "android_build_fingerprint",
+        "vk_driver_version",
+        "vk_driver_id",
+        "gpu_class"
+      ],
+      "properties": {
+        "android_build_fingerprint": {
+          "type": "string"
+        },
+        "android_sdk": {
+          "type": ["integer", "null"]
+        },
+        "vk_driver_version": {
+          "type": ["integer", "null"]
+        },
+        "vk_driver_id": {
+          "type": ["integer", "null"]
+        },
+        "vk_driver_name": {
+          "type": ["string", "null"]
+        },
+        "gpu_class": {
+          "type": "string",
+          "description": "Expected DXT-48-1536 or CXTP-48-1536 on device; host reports unknown-host."
+        },
+        "device_name": {
+          "type": "string"
+        }
+      }
+    },
+    "results": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "variant_id",
+          "buffer_reuse_mode",
+          "status",
+          "max_abs_error",
+          "max_rel_error",
+          "failing_vector_index",
+          "total_ms",
+          "per_dispatch_ms",
+          "quarantine"
+        ],
+        "properties": {
+          "variant_id": {
+            "type": "string",
+            "enum": [
+              "gemv_f32_fma",
+              "saxpy_f32_affine",
+              "iadd_xor_u32"
+            ]
+          },
+          "buffer_reuse_mode": {
+            "type": "string",
+            "enum": [
+              "fresh_buffer",
+              "slot_reuse",
+              "slot_reuse_stress"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail"
+            ]
+          },
+          "max_abs_error": {
+            "type": "number",
+            "minimum": 0
+          },
+          "max_rel_error": {
+            "type": "number",
+            "minimum": 0
+          },
+          "failing_vector_index": {
+            "type": ["integer", "null"]
+          },
+          "failing_dispatch_index": {
+            "type": ["integer", "null"]
+          },
+          "total_ms": {
+            "type": "number",
+            "minimum": 0
+          },
+          "per_dispatch_ms": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "quarantine": {
+            "type": "object",
+            "required": [
+              "enabled",
+              "buffer_reuse_allowed"
+            ],
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "buffer_reuse_allowed": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "required": [
+        "requires_pipeline_binary",
+        "requires_executable_properties",
+        "requested_device_extensions"
+      ],
+      "properties": {
+        "requires_pipeline_binary": {
+          "type": "boolean",
+          "const": false
+        },
+        "requires_executable_properties": {
+          "type": "boolean",
+          "const": false
+        },
+        "requested_device_extensions": {
+          "type": "array",
+          "maxItems": 0
+        }
+      }
+    }
+  }
+}
