@@ -10,11 +10,11 @@
 // host-only CI beyond a warning-clean link.
 //
 // Build (requires Vulkan headers + loader):
-//   c++ -std=c++17 -O2 -Wall -Wextra -Werror -I../include \
+//   c++ -std=c++17 -O2 -Wall -Wextra -Werror -I../include
 //       gemv_bench.cpp -o gemv_bench -lvulkan
 //
 // Usage:
-//   ./gemv_bench --shader-dir <dir> --rows 8192 --cols 4096 \
+//   ./gemv_bench --shader-dir <dir> --rows 8192 --cols 4096
 //       --seconds 600 --out receipt.json
 
 #include <algorithm>
@@ -162,21 +162,72 @@ int main(int argc, char** argv) {
     DeviceCaps caps;
     caps.bufferDeviceAddress = false;
     caps.integerDotProduct = false;
+    caps.subgroupSizeControl = false;
     caps.estimatedRowsPerMs = 4096.0f;
     caps.subgroupArithmetic = true;
 
-    VkPhysicalDeviceFeatures feats{};
-    vkGetPhysicalDeviceFeatures(device, &feats);
-    caps.bufferDeviceAddress = feats.bufferDeviceAddress != 0;
+    // Query device features via the standard 1.1+ Features2 entry point.
+    // bufferDeviceAddress lives in VkPhysicalDeviceVulkan12Features (not in
+    // the 1.0 VkPhysicalDeviceFeatures). The Vulkan 1.3 feature struct is
+    // guarded so this compiles against a 1.2-only header set too.
+    const bool vulkan12Api = props.apiVersion >= VK_API_VERSION_1_2;
+#ifdef VK_VERSION_1_2
+    VkPhysicalDeviceVulkan12Features vulkan12Features{};
+    vulkan12Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+#endif
+#ifdef VK_VERSION_1_3
+    VkPhysicalDeviceVulkan13Features vulkan13Features{};
+    vulkan13Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+#endif
+    VkPhysicalDeviceFeatures2 features2{};
+    features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+#ifdef VK_VERSION_1_2
+    features2.pNext = &vulkan12Features;
+#ifdef VK_VERSION_1_3
+    vulkan12Features.pNext = &vulkan13Features;
+#endif
+#endif
+    vkGetPhysicalDeviceFeatures2(device, &features2);
+#ifdef VK_VERSION_1_2
+    // BDA is only meaningful on a 1.2+ device; below that, stay baseline.
+    caps.bufferDeviceAddress = vulkan12Api && (vulkan12Features.bufferDeviceAddress != 0);
+#endif
+#ifdef VK_VERSION_1_3
+    // Integer-dot and subgroup-size-control are 1.3 features: gate both on
+    // the 1.3 header guard and the device apiVersion so a 1.2 device on a
+    // 1.3 header set (or a 1.3 header set on an older driver) is safe.
+    const bool vulkan13Api = props.apiVersion >= VK_API_VERSION_1_3;
+    if (vulkan13Api) {
+        caps.integerDotProduct = vulkan13Features.shaderIntegerDotProduct != 0;
+    }
+#endif
 
     VkPhysicalDeviceSubgroupProperties subgroupProps{};
     subgroupProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+#ifdef VK_VERSION_1_3
+    VkPhysicalDeviceSubgroupSizeControlProperties subgroupSizeControlProps{};
+    subgroupSizeControlProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES;
+    subgroupProps.pNext = &subgroupSizeControlProps;
+#endif
     VkPhysicalDeviceProperties2 props2{};
     props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
     props2.pNext = &subgroupProps;
     vkGetPhysicalDeviceProperties2(device, &props2);
     caps.subgroupSize = subgroupProps.subgroupSize;
-    caps.subgroupSizeControl = (subgroupProps.subgroupSize == 128u);
+    caps.subgroupArithmetic =
+        ((subgroupProps.supportedOperations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) != 0u) &&
+        ((subgroupProps.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0u);
+#ifdef VK_VERSION_1_3
+    // Volcanic sizing needs 128 to be a legal required subgroup size in the
+    // compute stage, on top of the queried 1.3 subgroupSizeControl feature.
+    if (vulkan13Api && (vulkan13Features.subgroupSizeControl != 0) &&
+        subgroupSizeControlProps.minSubgroupSize <= 128u &&
+        128u <= subgroupSizeControlProps.maxSubgroupSize &&
+        ((subgroupSizeControlProps.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0u)) {
+        caps.subgroupSizeControl = true;
+    }
+#endif
+    (void)vulkan12Api;
 
     const Variant variant = SelectVariant(caps);
     const std::string shaderFile =
