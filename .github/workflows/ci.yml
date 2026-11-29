@@ -60,3 +60,40 @@ jobs:
           python3 tools/freeusc/gen_spirv_probes.py \
             --out-dir build/spirv-check \
             --target-env vulkan1.2
+
+  gemv-finite-dispatch:
+    name: GEMV Finite-Dispatch Host Tests & SPIR-V Validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Vulkan headers, glslang-tools, and spirv-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ libvulkan-dev glslang-tools spirv-tools
+
+      - name: Compile GEMV shaders and validate SPIR-V
+        run: |
+          mkdir -p build/gemv-spv
+          glslangValidator -V --target-env vulkan1.2 \
+            kernels/gemv/shaders/gemv_q8_0_baseline.comp \
+            -o build/gemv-spv/gemv_q8_0_baseline.spv
+          glslangValidator -V --target-env vulkan1.2 \
+            kernels/gemv/shaders/gemv_q8_0_volcanic.comp \
+            -o build/gemv-spv/gemv_q8_0_volcanic.spv
+          spirv-val --target-env vulkan1.2 build/gemv-spv/gemv_q8_0_baseline.spv
+          spirv-val --target-env vulkan1.2 build/gemv-spv/gemv_q8_0_volcanic.spv
+
+      - name: Build & run C++ runtime tests (warning-clean)
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Ikernels/gemv/include \
+            kernels/gemv/tests/gemv_runtime_test.cpp -o build/gemv_runtime_test
+          ./build/gemv_runtime_test
+
+      - name: Build GEMV benchmark runner
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -Ikernels/gemv/include \
+            kernels/gemv/bench/gemv_bench.cpp -o build/gemv_bench -lvulkan
+
+      - name: Run GEMV Python verification suite
+        run: python3 -m unittest tests.test_gemv_finite_dispatch -v

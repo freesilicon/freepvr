@@ -1,0 +1,39 @@
+{
+  "schema_version": "freesilicon.gemv-bench.v1",
+  "description": "Structured receipt emitted by gemv_bench for sustained finite-dispatch GEMV runs (incl. the 10-minute on-device OTA qualification run).",
+  "required_fields": [
+    "schema_version",
+    "device",
+    "variant",
+    "rows",
+    "cols",
+    "slice_ms_target",
+    "slice_ms_hard_limit",
+    "slices_per_second_p50",
+    "slice_ms_p50",
+    "slice_ms_p95",
+    "slice_ms_max",
+    "sustained_seconds",
+    "device_lost_events",
+    "checkpoints_replayed",
+    "status"
+  ],
+  "fields": {
+    "schema_version": "string, literally 'freesilicon.gemv-bench.v1'",
+    "device": "object with deviceName, vendorName, subgroupSize, subgroupSizeControl, bufferDeviceAddress, integerDotProduct booleans/strings as reported by the runner",
+    "variant": "'volcanic-optimized' or 'baseline'",
+    "rows": "int, output rows M",
+    "cols": "int, input width K (multiple of 32)",
+    "slice_ms_target": "number, planner target per-slice budget (5.0)",
+    "slice_ms_hard_limit": "number, hard budget (8.0)",
+    "slices_per_second_p50": "number",
+    "slice_ms_p50": "number, median measured slice submit-to-complete ms",
+    "slice_ms_p95": "number, 95th percentile",
+    "slice_ms_max": "number, worst observed (must stay <= hard limit for PASS)",
+    "sustained_seconds": "number, how long the sustained run lasted (600 for OTA qualification)",
+    "device_lost_events": "int, VK_ERROR_DEVICE_LOST occurrences seen",
+    "checkpoints_replayed": "int, slices resumed from checkpoint after device loss",
+    "status": "'PASS' or 'FAIL'"
+  },
+  "pass_rule": "status is PASS iff slice_ms_max <= slice_ms_hard_limit, device_lost_events == 0 (or every loss cleanly resumed from checkpoint on baseline), and sustained_seconds >= requested duration"
+}

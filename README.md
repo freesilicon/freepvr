@@ -91,6 +91,7 @@ All 13 hardware interface gaps needed for Volcanic Phase 4 bring-up are closed i
 ├── LICENSE                                  # Apache-2.0
 ├── README.md
 ├── .github/workflows/ci.yml                 # Clean-room audit, offline tests, C11 & SPIR-V validation
+├── kernels/                                 # Finite-dispatch quantized GEMV (Q8_0) for Volcanic-class GPUs
 ├── probes/
 │   ├── CAPTURE-MANIFEST.md                  # On-device VK_KHR_pipeline_binary capture runbook
 │   ├── vk_pipeline_cache_sweeper.c          # Standalone C11 Vulkan 1.2 probe sweeper

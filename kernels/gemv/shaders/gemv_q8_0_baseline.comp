@@ -1,0 +1,67 @@
+#version 460
+// SPDX-License-Identifier: Apache-2.0
+// FreePVR clean-room quantized GEMV (Q8_0) — portable baseline variant.
+//
+// Finite-dispatch compute shader: one thread per output row, every loop is
+// bounded by the push-constant column count. No cross-workgroup rendezvous,
+// no persistent loops, no atomics. Synchronisation between dispatch slices
+// is the host's job via explicit Vulkan pipeline/memory barriers.
+//
+// Q8_0 layout: a weight row of `cols` elements (must be a multiple of 32)
+// is split into blocks of 32 signed int8 values plus one fp16 scale each.
+// Weights are packed 4-per-uint32, row-major, block-major within a row:
+//   word(row, block, laneWord) = ((row * numBlocks + block) * 8) + laneWord
+// Scales are stored as raw fp16 bits in a uint array, same row/block order.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer QWeights {
+    uint wWords[];
+} qWeights;
+
+layout(std430, set = 0, binding = 1) readonly buffer QScales {
+    uint scaleBits[];
+} qScales;
+
+layout(std430, set = 0, binding = 2) readonly buffer VecX {
+    float x[];
+} vecX;
+
+layout(std430, set = 0, binding = 3) buffer VecY {
+    float y[];
+} vecY;
+
+layout(push_constant) uniform PushConsts {
+    uint cols;       // K: activation length (multiple of 32)
+    uint rowOffset;  // first row of this finite dispatch slice
+    uint rowCount;   // rows in this slice
+} pc;
+
+void main() {
+    uint rowInSlice = gl_GlobalInvocationID.x;
+    if (rowInSlice >= pc.rowCount) {
+        return;
+    }
+    uint row = pc.rowOffset + rowInSlice;
+    uint numBlocks = pc.cols >> 5;
+
+    float acc = 0.0;
+    for (uint block = 0u; block < numBlocks; ++block) {
+        float scale = unpackHalf2x16(qScales.scaleBits[row * numBlocks + block]).x;
+        uint wordBase = ((row * numBlocks + block) << 3) + 0u;
+        float blockAcc = 0.0;
+        for (uint laneWord = 0u; laneWord < 8u; ++laneWord) {
+            uint word = qWeights.wWords[wordBase + laneWord];
+            uint col = (block << 5) + (laneWord << 2);
+            for (uint byteIdx = 0u; byteIdx < 4u; ++byteIdx) {
+                int w = int((word >> (byteIdx << 3)) & 0xFFu);
+                if (w >= 128) {
+                    w -= 256;
+                }
+                blockAcc += float(w) * vecX.x[col + byteIdx];
+            }
+        }
+        acc += blockAcc * scale;
+    }
+    vecY.y[row] = acc;
+}

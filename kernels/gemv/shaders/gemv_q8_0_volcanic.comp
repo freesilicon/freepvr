@@ -1,0 +1,77 @@
+#version 460
+// SPDX-License-Identifier: Apache-2.0
+// FreePVR clean-room quantized GEMV (Q8_0) — Volcanic-optimized variant.
+//
+// Finite-dispatch compute shader: one subgroup (128 lanes) per output row.
+// Lanes stride over the row with a bounded `for` over `cols`; partial sums
+// are combined with subgroupAdd only. No cross-workgroup rendezvous, no
+// persistent loops, no atomics: every iteration count is a function of the
+// push-constant column count, so the dispatch is guaranteed finite.
+//
+// Requirements (enforced at runtime by the host planner in gemv_runtime):
+//   - subgroup size control: effective subgroup size 128
+//   - buffer device address with >= 4-byte alignment
+//   - integer dot product (packed-byte accumulation lowering)
+// If any capability is absent the host falls back to the baseline shader.
+//
+// Q8_0 layout matches gemv_q8_0_baseline.comp exactly.
+
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer QWeights {
+    uint wWords[];
+} qWeights;
+
+layout(std430, set = 0, binding = 1) readonly buffer QScales {
+    uint scaleBits[];
+} qScales;
+
+layout(std430, set = 0, binding = 2) readonly buffer VecX {
+    float x[];
+} vecX;
+
+layout(std430, set = 0, binding = 3) buffer VecY {
+    float y[];
+} vecY;
+
+layout(push_constant) uniform PushConsts {
+    uint cols;       // K: activation length (multiple of 32)
+    uint rowOffset;  // first row of this finite dispatch slice
+    uint rowCount;   // rows in this slice
+} pc;
+
+void main() {
+    uint rowInSlice = gl_SubgroupID;
+    if (rowInSlice >= pc.rowCount) {
+        return;
+    }
+    uint row = pc.rowOffset + rowInSlice;
+    uint numBlocks = pc.cols >> 5;
+    uint lane = gl_SubgroupInvocationID;
+    uint subSize = gl_SubgroupSize;
+
+    float acc = 0.0;
+    for (uint block = 0u; block < numBlocks; ++block) {
+        float scale = unpackHalf2x16(qScales.scaleBits[row * numBlocks + block]).x;
+        uint wordBase = ((row * numBlocks + block) << 3) + 0u;
+        // Strided within the block: every lane with index < 32 owns one
+        // column of this block; the rest contribute 0.0 to subgroupAdd.
+        float blockPartial = 0.0;
+        for (uint k = lane; k < 32u; k += subSize) {
+            uint word = qWeights.wWords[wordBase + (k >> 2)];
+            int w = int((word >> ((k & 3u) << 3)) & 0xFFu);
+            if (w >= 128) {
+                w -= 256;
+            }
+            blockPartial += float(w) * vecX.x[(block << 5) + k];
+        }
+        // All lanes reduce the same block under one shared scale, so the
+        // whole-subgroup add is the exact block dot product.
+        acc += subgroupAdd(blockPartial) * scale;
+    }
+    if (lane == 0u) {
+        vecY.y[row] = acc;
+    }
+}
