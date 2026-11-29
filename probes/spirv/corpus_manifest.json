@@ -10,7 +10,7 @@
     "descriptor_set_0_binding_0": "VK_DESCRIPTOR_TYPE_STORAGE_BUFFER",
     "push_constant_bytes": 16
   },
-  "probe_count": 33,
+  "probe_count": 37,
   "probes": [
     {
       "name": "00_empty_nop",
@@ -506,7 +506,66 @@
       "spv_sha256": "d6de880074c4df9971b5852106bb0325b0d2309d63055e7742df3f91b786dc4c",
       "spirv_val_target_env": "vulkan1.2",
       "spirv_val_status": "PASS"
+    },
+    {
+      "name": "30_subgroup_shuffle_alt_128",
+      "group": "subgroup",
+      "twin_base": "29_subgroup_shuffle_128",
+      "delta_desc": "subgroupShuffle(u32, lane ^ 2u) (1-op lane-mask twin of 29_subgroup_shuffle_128)",
+      "requires_bda": false,
+      "requires_int64": false,
+      "requires_subgroup": true,
+      "comp_file": "30_subgroup_shuffle_alt_128.comp",
+      "spv_file": "30_subgroup_shuffle_alt_128.spv",
+      "spv_size_bytes": 1400,
+      "spv_sha256": "e680523835f3e9baee6491097bf6bd296e0756db860fd1eea360b567da588a47",
+      "spirv_val_target_env": "vulkan1.2",
+      "spirv_val_status": "PASS"
+    },
+    {
+      "name": "31_subgroup_shuffle_xor_128",
+      "group": "subgroup",
+      "twin_base": "29_subgroup_shuffle_128",
+      "delta_desc": "subgroupShuffleXor(u32, 1u) shuffle-XOR twin of 29_subgroup_shuffle_128",
+      "requires_bda": false,
+      "requires_int64": false,
+      "requires_subgroup": true,
+      "comp_file": "31_subgroup_shuffle_xor_128.comp",
+      "spv_file": "31_subgroup_shuffle_xor_128.spv",
+      "spv_size_bytes": 1244,
+      "spv_sha256": "c911a1c4d844fa770bd20d8d25b9890cfdf71fcd4c1e947ccd152c397f6a9b2c",
+      "spirv_val_target_env": "vulkan1.2",
+      "spirv_val_status": "PASS"
+    },
+    {
+      "name": "32_subgroup_ballot_alt_128",
+      "group": "subgroup",
+      "twin_base": "27_subgroup_ballot_128",
+      "delta_desc": "subgroupBallot() on in_b predicate -> uvec4 (1-op ballot twin of 27_subgroup_ballot_128)",
+      "requires_bda": false,
+      "requires_int64": false,
+      "requires_subgroup": true,
+      "comp_file": "32_subgroup_ballot_alt_128.comp",
+      "spv_file": "32_subgroup_ballot_alt_128.spv",
+      "spv_size_bytes": 1580,
+      "spv_sha256": "2cb3d42069dadbb27b931bcf6fc04ecab729631961d6f3fa69b314527a0c3b75",
+      "spirv_val_target_env": "vulkan1.2",
+      "spirv_val_status": "PASS"
+    },
+    {
+      "name": "33_subgroup_add_alt_128",
+      "group": "subgroup",
+      "twin_base": "28_subgroup_add_128",
+      "delta_desc": "subgroupAdd(u32) on in_b operand (1-op operand twin of 28_subgroup_add_128)",
+      "requires_bda": false,
+      "requires_int64": false,
+      "requires_subgroup": true,
+      "comp_file": "33_subgroup_add_alt_128.comp",
+      "spv_file": "33_subgroup_add_alt_128.spv",
+      "spv_size_bytes": 1248,
+      "spv_sha256": "2c44bf1b7e4e9e82b479df9d6c65f8ef7d808dec0f41e4c0e5df3773c845a0bf",
+      "spirv_val_target_env": "vulkan1.2",
+      "spirv_val_status": "PASS"
     }
-  ],
-  "note": "Clean-room GLSL sources only; regenerate .spv locally via tools/freeusc/gen_spirv_probes.py"
+  ]
 }

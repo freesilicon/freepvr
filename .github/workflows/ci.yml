@@ -55,7 +55,7 @@ jobs:
             -o build/vk_pipeline_cache_sweeper \
             probes/vk_pipeline_cache_sweeper.c -lvulkan
 
-      - name: Regenerate & spirv-val all 33 paired-twin compute probes
+      - name: Regenerate & spirv-val all 37 paired-twin compute probes
         run: |
           python3 tools/freeusc/gen_spirv_probes.py \
             --out-dir build/spirv-check \
