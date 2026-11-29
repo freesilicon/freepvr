@@ -1,8 +1,8 @@
-# FreePVR Volcanic GPU Digital Twin (`freecs-validate` + `freeusc-sim`)
+# FreePVR Volcanic GPU Offline Smoke Validator (`freecs-validate` + `freeusc-sim`)
 
-Clean-room, zero-external-dependency Python 3 digital twin for PowerVR Volcanic (`DXT-48-1536` / `CXTP-48-1536`) command streams, Laguna DDK 25.3 firmware ABI descriptors, and 128-lane Volcanic USC compute shaders.
+Clean-room, zero-external-dependency Python 3 functional & ABI smoke validator for PowerVR Volcanic (`DXT-48-1536` / `CXTP-48-1536`) command streams, Laguna DDK 25.3 firmware ABI descriptors, and 128-lane Volcanic USC compute shaders.
 
-Emits deterministic `freesilicon.twin.v1` JSON verdicts and GRPO scalar rewards matching `REWARD-SCHEMA.json`.
+Emits deterministic JSON pass/fail diagnostics for offline driver and compiler bring-up without physical hardware attached.
 
 ## Components
 
