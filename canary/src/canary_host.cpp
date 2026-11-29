@@ -11,10 +11,15 @@
 // pipeline-binary capability to run or diagnose failures. The on-device
 // lane shares the vectors and receipt schema; see canary/README.md.
 
+#include <cerrno>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string>
+
+#include <sys/stat.h>
 
 #include "canary.h"
 
@@ -32,20 +37,105 @@ void print_usage(const char* prog) {
       prog);
 }
 
-fc::Variant parse_variant(const std::string& s) {
-  if (s == "gemv_f32_fma") return fc::Variant::kGemvF32Fma;
-  if (s == "saxpy_f32_affine") return fc::Variant::kSaxpyF32Affine;
-  if (s == "iadd_xor_u32") return fc::Variant::kIaddXorU32;
-  return fc::Variant::kGemvF32Fma;
+bool parse_variant(const std::string& s, fc::Variant& out) {
+  if (s == "gemv_f32_fma") { out = fc::Variant::kGemvF32Fma; return true; }
+  if (s == "saxpy_f32_affine") { out = fc::Variant::kSaxpyF32Affine; return true; }
+  if (s == "iadd_xor_u32") { out = fc::Variant::kIaddXorU32; return true; }
+  return false;
 }
 
-fc::FaultMode parse_fault(const std::string& s) {
-  if (s == "reuse_only") return fc::FaultMode::kCorruptOnlyOnReuse;
-  if (s == "always") return fc::FaultMode::kCorruptAlways;
-  return fc::FaultMode::kNone;
+bool parse_fault(const std::string& s, fc::FaultMode& out) {
+  if (s == "none") { out = fc::FaultMode::kNone; return true; }
+  if (s == "reuse_only") { out = fc::FaultMode::kCorruptOnlyOnReuse; return true; }
+  if (s == "always") { out = fc::FaultMode::kCorruptAlways; return true; }
+  return false;
+}
+
+// Strict integer parsing: digits only (seed) or one optional leading '-'
+// (signed counts), fully consumed, no ERANGE. Rejects "12abc", " 12",
+// "", "+", and overflow instead of atoi's silent truncation.
+bool parse_seed_strict(const std::string& s, std::uint64_t& out) {
+  if (s.empty()) return false;
+  for (char c : s) {
+    if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+  }
+  errno = 0;
+  char* end = nullptr;
+  const unsigned long long v = std::strtoull(s.c_str(), &end, 10);
+  if (errno == ERANGE || end == nullptr || *end != '\0') return false;
+  out = static_cast<std::uint64_t>(v);
+  return true;
+}
+
+bool parse_count_strict(const std::string& s, int& out) {
+  if (s.empty()) return false;
+  std::size_t pos = 0;
+  if (s[0] == '-') {
+    if (s.size() == 1) return false;
+    pos = 1;
+  }
+  for (; pos < s.size(); ++pos) {
+    if (!std::isdigit(static_cast<unsigned char>(s[pos]))) return false;
+  }
+  errno = 0;
+  char* end = nullptr;
+  const long long v = std::strtoll(s.c_str(), &end, 10);
+  if (errno == ERANGE || end == nullptr || *end != '\0') return false;
+  if (v < -2147483648LL || v > 2147483647LL) return false;
+  out = static_cast<int>(v);
+  return true;
+}
+
+// Fail-closed --out path checks (traversal / symlink). True when allowed.
+bool out_path_allowed(const std::string& path) {
+  if (path.empty()) return false;
+  // Reject any '..' path segment (split on '/').
+  std::size_t pos = 0;
+  while (pos < path.size()) {
+    const std::size_t slash = path.find('/', pos);
+    const std::string seg =
+        (slash == std::string::npos) ? path.substr(pos) : path.substr(pos, slash - pos);
+    if (seg == "..") return false;
+    if (slash == std::string::npos) break;
+    pos = slash + 1;
+  }
+  struct stat st;
+  if (lstat(path.c_str(), &st) == 0) {
+    if (S_ISLNK(st.st_mode)) return false;
+    if (!S_ISREG(st.st_mode)) return false;
+  }
+  return true;
+}
+
+// Validate a --device-json value before interpolating it into the receipt:
+// must be a JSON object (trimmed '{' ... '}') carrying the schema-required
+// device keys, so a garbage value can never produce an invalid receipt.
+bool device_json_well_formed(const std::string& raw) {
+  std::size_t begin = 0;
+  while (begin < raw.size() &&
+         std::isspace(static_cast<unsigned char>(raw[begin]))) {
+    ++begin;
+  }
+  std::size_t end = raw.size();
+  while (end > begin &&
+         std::isspace(static_cast<unsigned char>(raw[end - 1]))) {
+    --end;
+  }
+  if (end - begin < 2 || raw[begin] != '{' || raw[end - 1] != '}') return false;
+  const char* keys[] = {"\"android_build_fingerprint\"", "\"vk_driver_version\"",
+                        "\"vk_driver_id\"", "\"gpu_class\""};
+  for (const char* key : keys) {
+    if (raw.find(key) == std::string::npos) return false;
+  }
+  return true;
 }
 
 std::string number(double v) {
+  // Metrics are finite by construction; this guards the receipt against
+  // emitting a JSON-invalid nan/inf token on any path. A non-finite value
+  // means a dispatch already failed, so the huge sentinel keeps the
+  // receipt truthfully failing instead of reporting 0 error.
+  if (!std::isfinite(v)) v = std::numeric_limits<double>::max();
   char buf[32];
   std::snprintf(buf, sizeof(buf), "%.17g", v);
   return buf;
@@ -154,29 +244,73 @@ int main(int argc, char** argv) {
       }
       return argv[++i];
     };
-    if (arg == "--seed")
-      cfg.seed = std::strtoull(need_value("--seed").c_str(), nullptr, 10);
-    else if (arg == "--vectors")
-      cfg.vector_count = std::atoi(need_value("--vectors").c_str());
-    else if (arg == "--dispatches")
-      cfg.dispatch_count = std::atoi(need_value("--dispatches").c_str());
-    else if (arg == "--reuse") {
+    // Exit-code contract: 0 = pass, 1 = canary failure, 2 = usage error.
+    // Every invalid value fails closed with 2; nothing silently defaults.
+    if (arg == "--seed") {
+      if (!parse_seed_strict(need_value("--seed"), cfg.seed)) {
+        std::fprintf(stderr, "invalid --seed value (digits only, < 2^64)\n");
+        return 2;
+      }
+    } else if (arg == "--vectors") {
+      int n = 0;
+      if (!parse_count_strict(need_value("--vectors"), n) ||
+          n < 1 || n > fc::kMaxVectors) {
+        std::fprintf(stderr, "invalid --vectors (integer in [1, %d])\n",
+                     fc::kMaxVectors);
+        return 2;
+      }
+      cfg.vector_count = n;
+    } else if (arg == "--dispatches") {
+      int n = 0;
+      if (!parse_count_strict(need_value("--dispatches"), n) ||
+          n < 1 || n > fc::kMaxDispatches) {
+        std::fprintf(stderr, "invalid --dispatches (integer in [1, %d])\n",
+                     fc::kMaxDispatches);
+        return 2;
+      }
+      cfg.dispatch_count = n;
+    } else if (arg == "--reuse") {
       const std::string v = need_value("--reuse");
       if (v == "fresh_buffer")
         cfg.reuse_mode = fc::BufferReuseMode::kFreshBuffer;
       else if (v == "slot_reuse_stress")
         cfg.reuse_mode = fc::BufferReuseMode::kSlotReuseStress;
-      else
+      else if (v == "slot_reuse")
         cfg.reuse_mode = fc::BufferReuseMode::kSlotReuse;
-    } else if (arg == "--fault")
-      cfg.fault = parse_fault(need_value("--fault"));
-    else if (arg == "--fault-variant")
-      cfg.fault_variant = parse_variant(need_value("--fault-variant"));
-    else if (arg == "--device-json")
-      device_json = need_value("--device-json");
-    else if (arg == "--out")
-      out_path = need_value("--out");
-    else if (arg == "--help" || arg == "-h") {
+      else {
+        std::fprintf(stderr, "unknown --reuse mode: %s\n", v.c_str());
+        return 2;
+      }
+    } else if (arg == "--fault") {
+      const std::string v = need_value("--fault");
+      if (!parse_fault(v, cfg.fault)) {
+        std::fprintf(stderr, "unknown --fault mode: %s\n", v.c_str());
+        return 2;
+      }
+    } else if (arg == "--fault-variant") {
+      const std::string v = need_value("--fault-variant");
+      if (!parse_variant(v, cfg.fault_variant)) {
+        std::fprintf(stderr, "unknown --fault-variant: %s\n", v.c_str());
+        return 2;
+      }
+    } else if (arg == "--device-json") {
+      const std::string v = need_value("--device-json");
+      if (!device_json_well_formed(v)) {
+        std::fprintf(stderr,
+                     "--device-json must be a JSON object with "
+                     "android_build_fingerprint, vk_driver_version, "
+                     "vk_driver_id, and gpu_class\n");
+        return 2;
+      }
+      device_json = v;
+    } else if (arg == "--out") {
+      const std::string v = need_value("--out");
+      if (!out_path_allowed(v)) {
+        std::fprintf(stderr, "invalid --out path (no '..', symlinks, or non-files)\n");
+        return 2;
+      }
+      out_path = v;
+    } else if (arg == "--help" || arg == "-h") {
       print_usage(argv[0]);
       return 0;
     } else {
@@ -185,8 +319,6 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
-  if (cfg.vector_count <= 0) cfg.vector_count = 128;
-  if (cfg.dispatch_count <= 0) cfg.dispatch_count = 16;
 
   // Evaluate each variant under both a fresh-buffer and a slot-reuse pass
   // when the primary mode is a reuse mode (quarantine needs both signals);

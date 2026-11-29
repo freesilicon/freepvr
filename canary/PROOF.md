@@ -18,11 +18,14 @@ c++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
 /tmp/ota_canary_tests_asan
 ```
 
-Result: `ota_canary_tests: all 143 checks passed` under both the strict
+Result: `ota_canary_tests: all 197 checks passed` under both the strict
 build and ASan/UBSan. Covers seeded determinism, clean passes in all three
 reuse modes, repeated slot-reuse vs. fresh-buffer hash agreement, the
 quarantine policy table, reuse-only and kernel-wide fault injection,
-sibling isolation, slot-pool and JSON-escape helpers.
+sibling isolation, slot-pool and JSON-escape helpers, plus adversarial
+coverage: the fail-closed tolerance predicate (NaN/Inf always fail),
+finite metric sentinels, invalid-config results never passing, slot-pool
+clamping, and JSON control-character escaping.
 
 ### 2. Python CLI wrapper bit parity
 
@@ -86,6 +89,28 @@ python3 -m unittest discover -s freepvr-twin/tests -v
 ```
 
 All suites pass; the audit reports `0 violations`.
+
+### 6. Adversarial hardening (fail-closed input handling)
+
+Every malformed input is rejected fail-closed (API `ValueError`, CLI exit
+`2`) or fails the canary — never a vacuous pass, never a crash, never an
+invalid-JSON receipt. Verified by
+`tests/test_ota_canary_adversarial.py` (39 tests) plus the C++ checks in
+section 1:
+
+- NaN/Inf dispatch output fails the canary (a NaN score can no longer
+  pass as clean); recorded metrics stay finite so receipts remain strict
+  JSON.
+- Zero/negative/huge vector and dispatch counts, out-of-range seeds,
+  unknown variants/faults/reuse modes, and unbounded slot pools are
+  rejected instead of passing vacuously or allocating unbounded memory.
+- `--device-json` must be a JSON object (NaN/Infinity literals, truncated
+  JSON, and missing device keys are usage errors, exit `2`).
+- Tampered receipts never validate: flipped top-level verdicts, missing
+  or duplicate variants, non-finite or inconsistent metrics, and bad
+  config/device/extension blocks are all rejected by `validate_receipt`.
+- `--out` rejects `..` segments, symlinks, and non-regular files; write
+  failures are usage errors (`2`), not tracebacks with code `1`.
 
 ## Pending: stock-Android OTA hardware execution
 

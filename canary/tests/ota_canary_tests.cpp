@@ -199,6 +199,97 @@ void test_json_escape() {
   CHECK(fc::json_escape("x\\y") == "\"x\\\\y\"");
 }
 
+void test_tolerance_predicate_fail_closed() {
+  const double tol = 1e-5;
+  // Combined tolerance: one side within tolerance passes, both over fails.
+  CHECK(!fc::error_exceeds_tolerance(0.0, 0.0, tol, tol));
+  CHECK(!fc::error_exceeds_tolerance(tol, tol, tol, tol));
+  CHECK(!fc::error_exceeds_tolerance(2e-5, 0.0, tol, tol));
+  CHECK(fc::error_exceeds_tolerance(2e-5, 2e-5, tol, tol));
+  // NaN/Inf scores fail, never pass.
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  CHECK(fc::error_exceeds_tolerance(nan, nan, tol, tol));
+  CHECK(fc::error_exceeds_tolerance(nan, 0.0, tol, tol));
+  CHECK(fc::error_exceeds_tolerance(0.0, nan, tol, tol));
+  CHECK(fc::error_exceeds_tolerance(inf, inf, tol, tol));
+  // NaN tolerance fails closed too (every dispatch fails safely).
+  CHECK(fc::error_exceeds_tolerance(0.0, 0.0, nan, nan));
+}
+
+void test_finite_sentinel() {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double inf = std::numeric_limits<double>::infinity();
+  CHECK(fc::finite_or_sentinel(3.25) == 3.25);
+  CHECK(fc::finite_or_sentinel(0.0) == 0.0);
+  CHECK(std::isfinite(fc::finite_or_sentinel(nan)));
+  CHECK(std::isfinite(fc::finite_or_sentinel(inf)));
+  CHECK(fc::finite_or_sentinel(inf) > 0.0);
+}
+
+void test_run_variant_invalid_config_fails_closed() {
+  fc::RunConfig bad;
+  bad.seed = 42;
+  bad.vector_count = 128;
+  bad.dispatch_count = 4;
+  bad.fault = fc::FaultMode::kNone;
+
+  for (int n : {0, -1, -100, fc::kMaxVectors + 1, 2147483647}) {
+    fc::RunConfig cfg = bad;
+    cfg.vector_count = n;
+    const fc::VariantResult r =
+        fc::run_variant(cfg, fc::Variant::kGemvF32Fma, fc::BufferReuseMode::kSlotReuse);
+    CHECK(!r.pass);
+    CHECK(r.failing_vector_index >= 0);
+    CHECK(r.max_abs_error > 0.0);
+    CHECK(std::isfinite(r.max_abs_error));
+    CHECK(std::isfinite(r.max_rel_error));
+  }
+  for (int d : {0, -1, -9, fc::kMaxDispatches + 1}) {
+    fc::RunConfig cfg = bad;
+    cfg.dispatch_count = d;
+    const fc::VariantResult r =
+        fc::run_variant(cfg, fc::Variant::kIaddXorU32, fc::BufferReuseMode::kSlotReuse);
+    CHECK(!r.pass);
+  }
+  // Exact valid boundaries still run and pass: the guard is not over-strict.
+  fc::RunConfig min_cfg;
+  min_cfg.seed = 0;
+  min_cfg.vector_count = 1;
+  min_cfg.dispatch_count = 1;
+  const fc::VariantResult r =
+      fc::run_variant(min_cfg, fc::Variant::kGemvF32Fma, fc::BufferReuseMode::kSlotReuse);
+  CHECK(r.pass);
+  CHECK(r.dispatches.size() == 1U);
+}
+
+void test_slot_pool_clamps_and_stays_safe() {
+  fc::SlotPool empty(0);
+  auto& a = empty.next_slot(4);
+  auto& b = empty.next_slot(4);
+  CHECK(&a == &b);  // clamped to a single slot
+  CHECK(empty.slot(7).size() == 4U);
+  fc::SlotPool negative(-9);
+  CHECK(negative.slot(0).empty() || negative.slot(0).size() == 0U);
+  // Huge pool sizes clamp instead of allocating unbounded memory.
+  fc::RunConfig cfg;
+  cfg.seed = 42;
+  cfg.vector_count = 8;
+  cfg.dispatch_count = 2;
+  cfg.slot_pool_size = 2147483647;
+  const fc::VariantResult r =
+      fc::run_variant(cfg, fc::Variant::kIaddXorU32, fc::BufferReuseMode::kSlotReuse);
+  CHECK(r.pass);
+}
+
+void test_json_escape_controls() {
+  CHECK(fc::json_escape("\x08") == "\"\\u0008\"");
+  CHECK(fc::json_escape("\x0c") == "\"\\u000c\"");
+  CHECK(fc::json_escape("\x01") == "\"\\u0001\"");
+  CHECK(fc::json_escape("\n") == "\"\\n\"");
+  CHECK(fc::json_escape("\t") == "\"\\t\"");
+}
+
 }  // namespace
 
 int main() {
@@ -211,6 +302,11 @@ int main() {
   test_sibling_variants_unaffected();
   test_slot_pool_basics();
   test_json_escape();
+  test_tolerance_predicate_fail_closed();
+  test_finite_sentinel();
+  test_run_variant_invalid_config_fails_closed();
+  test_slot_pool_clamps_and_stays_safe();
+  test_json_escape_controls();
 
   if (g_failures != 0) {
     std::fprintf(stderr, "ota_canary_tests: %d/%d checks FAILED\n", g_failures, g_checks);

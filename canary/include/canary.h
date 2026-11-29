@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -176,6 +177,30 @@ inline std::uint64_t fnv1a_hash(const std::vector<std::uint32_t>& words) {
   return h;
 }
 
+// Fail-closed tolerance predicate: true when an error exceeds tolerance.
+// Any non-finite error exceeds, and NaN can never pass via a finite other
+// side; otherwise !(abs <= tol || rel <= tol). The naive
+// (abs > tol && rel > tol) would score a NaN output as pass.
+inline bool error_exceeds_tolerance(double abs_err, double rel_err,
+                                    double tol_abs, double tol_rel) {
+  if (!std::isfinite(abs_err) || !std::isfinite(rel_err)) return true;
+  return !(abs_err <= tol_abs || rel_err <= tol_rel);
+}
+
+// Finite JSON-safe magnitude for a possibly non-finite error. A NaN/Inf
+// output still fails the dispatch; only the recorded metric is clamped so
+// receipts stay valid strict JSON.
+inline double finite_or_sentinel(double value) {
+  return std::isfinite(value) ? value : std::numeric_limits<double>::max();
+}
+
+// Fail-closed input bounds (mirror MAX_VECTORS / MAX_DISPATCHES /
+// MAX_SLOT_POOL in ota_canary.py). Out-of-range sizes yield a failed
+// result instead of a vacuous pass or unbounded allocation.
+inline constexpr int kMaxVectors = 1000000;
+inline constexpr int kMaxDispatches = 10000;
+inline constexpr int kMaxSlotPool = 1024;
+
 // One barrier-synchronized slot pool. Host stand-in for a VkBuffer pool with
 // a pipeline barrier between dispatches: stale-slot faults can only be
 // observed when slots are reused across dispatches.
@@ -221,12 +246,48 @@ struct Timer {
   }
 };
 
+// Fail-closed result for an invalid configuration (zero/negative/huge
+// sizes): verdict fail, a failing vector/dispatch pair, and huge finite
+// metrics, so nothing downstream can mistake it for a pass.
+inline VariantResult failed_config_result(Variant variant,
+                                          BufferReuseMode reuse_mode,
+                                          int dispatches) {
+  VariantResult result;
+  result.variant = variant;
+  result.reuse_mode = reuse_mode;
+  result.pass = false;
+  result.max_abs_error = std::numeric_limits<double>::max();
+  result.max_rel_error = std::numeric_limits<double>::max();
+  result.failing_vector_index = 0;
+  result.failing_dispatch_index = 0;
+  const int nd = std::clamp(dispatches, 1, kMaxDispatches);
+  result.per_dispatch_ms.assign(static_cast<std::size_t>(nd), 0.0);
+  result.dispatches.resize(static_cast<std::size_t>(nd));
+  for (int d = 0; d < nd; ++d) {
+    DispatchResult dr;
+    dr.dispatch_index = d;
+    dr.duration_ms = 0.0;
+    dr.pass = false;
+    dr.max_abs_error = result.max_abs_error;
+    dr.max_rel_error = result.max_rel_error;
+    dr.failing_vector_index = 0;
+    dr.output_hash = 0;
+    result.dispatches[static_cast<std::size_t>(d)] = dr;
+  }
+  return result;
+}
+
 // Run all dispatches for one variant. Fault injection corrupts the dispatch
 // path only; the CPU reference stays clean.
 inline VariantResult run_variant(const RunConfig& cfg_in, Variant variant,
                                  BufferReuseMode reuse_mode) {
   RunConfig cfg = cfg_in;
   cfg.reuse_mode = reuse_mode;
+  if (cfg.vector_count < 1 || cfg.vector_count > kMaxVectors ||
+      cfg.dispatch_count < 1 || cfg.dispatch_count > kMaxDispatches) {
+    return failed_config_result(variant, reuse_mode, cfg.dispatch_count);
+  }
+  cfg.slot_pool_size = std::clamp(cfg.slot_pool_size, 1, kMaxSlotPool);
   const auto variant_preamble = cfg.seed ^ (static_cast<std::uint64_t>(variant) * 0x9E3779B97F4A7C15ULL);
   SeedGenerator rng(variant_preamble);
 
@@ -303,9 +364,11 @@ inline VariantResult run_variant(const RunConfig& cfg_in, Variant variant,
         const double abs_err = std::fabs(static_cast<double>(got_f) - static_cast<double>(expected));
         const double denom = std::max(1e-12, std::fabs(static_cast<double>(expected)));
         const double rel_err = abs_err / denom;
-        if (abs_err > dr.max_abs_error) dr.max_abs_error = abs_err;
-        if (rel_err > dr.max_rel_error) dr.max_rel_error = rel_err;
-        if ((abs_err > cfg.tolerance_abs && rel_err > cfg.tolerance_rel) &&
+        // NaN/Inf errors fail the dispatch (see error_exceeds_tolerance);
+        // metrics are clamped to finite sentinels for valid JSON.
+        if (finite_or_sentinel(abs_err) > dr.max_abs_error) dr.max_abs_error = finite_or_sentinel(abs_err);
+        if (finite_or_sentinel(rel_err) > dr.max_rel_error) dr.max_rel_error = finite_or_sentinel(rel_err);
+        if (error_exceeds_tolerance(abs_err, rel_err, cfg.tolerance_abs, cfg.tolerance_rel) &&
             dr.failing_vector_index < 0) {
           dr.failing_vector_index = i;
         }
