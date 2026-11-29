@@ -167,8 +167,17 @@ uint16_t fp32_to_fp16(float value) {
     return (uint16_t)(sign | ((uint32_t)(exp16 & 0x1F) << 10) | (half_mant & 0x3FFu));
 }
 
-uint32_t align_up_u32(uint32_t value, uint32_t alignment) {
-    return (value + alignment - 1u) & ~(alignment - 1u);
+bool align_up_u32(uint32_t value, uint32_t alignment, uint32_t* out) {
+    if (alignment == 0u || (alignment & (alignment - 1u)) != 0u) {
+        return false;
+    }
+    uint64_t wide = (uint64_t)value + (uint64_t)alignment - 1u;
+    wide &= ~((uint64_t)alignment - 1u);
+    if (wide > 0xFFFFFFFFull) {
+        return false;
+    }
+    *out = (uint32_t)wide;
+    return true;
 }
 
 uint32_t payload_align(uint32_t format) {
@@ -185,15 +194,29 @@ uint32_t blocks_per_row(uint32_t format, uint32_t k_dim) {
     return k_dim / FREEPVR_MOE_QK4_G64;
 }
 
-uint32_t expected_blob_bytes(uint32_t format, uint32_t k_dim, uint32_t n_dim) {
+bool expected_blob_bytes(uint32_t format, uint32_t k_dim, uint32_t n_dim, uint32_t* out) {
+    uint64_t bytes = 0;
     if (format == FREEPVR_MOE_FORMAT_Q4_0) {
-        return n_dim * blocks_per_row(format, k_dim) * FREEPVR_MOE_Q4_0_BLOCK_BYTES;
+        bytes = (uint64_t)n_dim * (uint64_t)blocks_per_row(format, k_dim) *
+                (uint64_t)FREEPVR_MOE_Q4_0_BLOCK_BYTES;
+    } else if (format == FREEPVR_MOE_FORMAT_Q4_G64) {
+        bytes = (uint64_t)n_dim * (uint64_t)blocks_per_row(format, k_dim) *
+                (uint64_t)FREEPVR_MOE_Q4_G64_BLOCK_BYTES;
+    } else {
+        return false;
     }
-    return n_dim * blocks_per_row(format, k_dim) * FREEPVR_MOE_Q4_G64_BLOCK_BYTES;
+    if (bytes > 0xFFFFFFFFull) {
+        return false;
+    }
+    *out = (uint32_t)bytes;
+    return true;
 }
 
 std::vector<uint8_t> pack_q4_0_matrix(const std::vector<int>& row, float scale) {
     std::vector<uint8_t> out;
+    if ((row.size() % FREEPVR_MOE_QK4_0) != 0u) {
+        return out;
+    }
     uint16_t half = fp32_to_fp16(scale);
     for (uint32_t base = 0; base < row.size(); base += FREEPVR_MOE_QK4_0) {
         uint8_t block[FREEPVR_MOE_Q4_0_BLOCK_BYTES];
@@ -212,6 +235,9 @@ std::vector<uint8_t> pack_q4_0_matrix(const std::vector<int>& row, float scale) 
 
 std::vector<uint8_t> pack_q4_g64_matrix(const std::vector<int>& row, float scale, float zero) {
     std::vector<uint8_t> out;
+    if ((row.size() % FREEPVR_MOE_QK4_G64) != 0u) {
+        return out;
+    }
     for (uint32_t base = 0; base < row.size(); base += FREEPVR_MOE_QK4_G64) {
         FreepvrMoeQ4G64Block block;
         std::memset(&block, 0, sizeof(block));
@@ -236,12 +262,22 @@ float dot_q4_0(
     uint32_t k_dim,
     const std::vector<float>& x_row,
     Status* status) {
+    if ((k_dim % FREEPVR_MOE_QK4_0) != 0u) {
+        status->fail("Q4_0 K is not a multiple of 32");
+        return 0.0f;
+    }
+    if (x_row.size() != (size_t)k_dim) {
+        status->fail("Q4_0 activation width does not match K");
+        return 0.0f;
+    }
     uint32_t nblocks = k_dim / FREEPVR_MOE_QK4_0;
     float acc = 0.0f;
-    uint32_t row_base = weight_off + row * nblocks * FREEPVR_MOE_Q4_0_BLOCK_BYTES;
+    uint64_t row_base = (uint64_t)weight_off +
+        (uint64_t)row * (uint64_t)nblocks * (uint64_t)FREEPVR_MOE_Q4_0_BLOCK_BYTES;
     for (uint32_t b = 0; b < nblocks; ++b) {
-        uint32_t blk = row_base + b * FREEPVR_MOE_Q4_0_BLOCK_BYTES;
-        if ((size_t)blk + FREEPVR_MOE_Q4_0_BLOCK_BYTES > arena.size()) {
+        uint64_t blk = row_base + (uint64_t)b * (uint64_t)FREEPVR_MOE_Q4_0_BLOCK_BYTES;
+        if (blk > (uint64_t)arena.size() ||
+            blk + FREEPVR_MOE_Q4_0_BLOCK_BYTES > (uint64_t)arena.size()) {
             status->fail("Q4_0 read past expert blob");
             return 0.0f;
         }
@@ -266,11 +302,22 @@ float dot_q4_g64(
     uint32_t k_dim,
     const std::vector<float>& x_row,
     Status* status) {
+    if ((k_dim % FREEPVR_MOE_QK4_G64) != 0u) {
+        status->fail("group-64 K is not a multiple of 64");
+        return 0.0f;
+    }
+    if (x_row.size() != (size_t)k_dim) {
+        status->fail("group-64 activation width does not match K");
+        return 0.0f;
+    }
     uint32_t nblocks = k_dim / FREEPVR_MOE_QK4_G64;
     float acc = 0.0f;
     for (uint32_t b = 0; b < nblocks; ++b) {
-        uint32_t blk = weight_off + (row * nblocks + b) * FREEPVR_MOE_Q4_G64_BLOCK_BYTES;
-        if ((size_t)blk + FREEPVR_MOE_Q4_G64_BLOCK_BYTES > arena.size()) {
+        uint64_t blk = (uint64_t)weight_off +
+            ((uint64_t)row * (uint64_t)nblocks + (uint64_t)b) *
+                (uint64_t)FREEPVR_MOE_Q4_G64_BLOCK_BYTES;
+        if (blk > (uint64_t)arena.size() ||
+            blk + FREEPVR_MOE_Q4_G64_BLOCK_BYTES > (uint64_t)arena.size()) {
             status->fail("group-64 read past expert blob");
             return 0.0f;
         }
@@ -345,13 +392,19 @@ std::vector<Dispatch> plan_dispatches(uint32_t tile_count, uint32_t slice_budget
         status->fail("invalid dispatch plan inputs");
         return plan;
     }
-    uint32_t per_dispatch = slice_budget * max_workgroups;
+    uint64_t per_dispatch = (uint64_t)slice_budget * (uint64_t)max_workgroups;
+    if (per_dispatch > 0xFFFFFFFFull) {
+        status->fail("dispatch plan overflows 32 bits");
+        return plan;
+    }
     uint32_t begin = 0;
     while (begin < tile_count) {
-        uint32_t count = std::min(per_dispatch, tile_count - begin);
+        uint32_t count = std::min((uint32_t)per_dispatch, tile_count - begin);
         uint32_t workgroups = std::min(max_workgroups, count);
         uint32_t max_tiles = (count + workgroups - 1u) / workgroups;
-        if (max_tiles < 1u || max_tiles > slice_budget || workgroups * max_tiles < count) {
+        uint64_t cover = (uint64_t)workgroups * (uint64_t)max_tiles;
+        if (max_tiles < 1u || max_tiles > slice_budget ||
+            cover < (uint64_t)count) {
             status->fail("slice cap was not honored");
             return plan;
         }
@@ -465,6 +518,10 @@ std::vector<uint8_t> pack_push(
 }
 
 bool build_problem(const Problem& problem, Built* built, Status* status) {
+    if (problem.hidden_dim == 0u || problem.n_dim == 0u) {
+        status->fail("empty matvec");
+        return false;
+    }
     std::map<uint32_t, ExpertBlob> catalog;
     for (size_t i = 0; i < problem.experts.size(); ++i) {
         catalog[problem.experts[i].expert_id] = problem.experts[i];
@@ -495,13 +552,40 @@ bool build_problem(const Problem& problem, Built* built, Status* status) {
     std::vector<uint32_t> formats;
     for (size_t i = 0; i < built->union_ids.size(); ++i) {
         const ExpertBlob& expert = catalog[built->union_ids[i]];
+        if (expert.format != FREEPVR_MOE_FORMAT_Q4_0 &&
+            expert.format != FREEPVR_MOE_FORMAT_Q4_G64) {
+            status->fail("unknown expert format");
+            return false;
+        }
+        if (expert.format == FREEPVR_MOE_FORMAT_Q4_0 &&
+            (problem.hidden_dim % FREEPVR_MOE_QK4_0) != 0u) {
+            status->fail("Q4_0 K is not a multiple of 32");
+            return false;
+        }
+        if (expert.format == FREEPVR_MOE_FORMAT_Q4_G64 &&
+            (problem.hidden_dim % FREEPVR_MOE_QK4_G64) != 0u) {
+            status->fail("group-64 K is not a multiple of 64");
+            return false;
+        }
         uint32_t align = payload_align(expert.format);
-        uint32_t offset = align_up_u32((uint32_t)built->arena.size(), align);
+        if (built->arena.size() > 0xFFFFFFFFull - 64ull) {
+            status->fail("weight arena overflows 32 bits");
+            return false;
+        }
+        uint32_t offset = 0;
+        if (!align_up_u32((uint32_t)built->arena.size(), align, &offset)) {
+            status->fail("weight arena overflows 32 bits");
+            return false;
+        }
         if (offset != built->arena.size()) {
             built->arena.resize(offset, 0);
         }
-        uint32_t expect = expected_blob_bytes(expert.format, problem.hidden_dim, problem.n_dim);
-        if (expert.blob.size() != expect) {
+        uint32_t expect = 0;
+        if (!expected_blob_bytes(expert.format, problem.hidden_dim, problem.n_dim, &expect)) {
+            status->fail("expert blob size overflows 32 bits");
+            return false;
+        }
+        if (expert.blob.size() != (size_t)expect) {
             status->fail("expert blob size does not match K, N, and format");
             return false;
         }
@@ -518,7 +602,11 @@ bool build_problem(const Problem& problem, Built* built, Status* status) {
         offsets.push_back(offset);
         formats.push_back(expert.format);
     }
-    uint32_t padded = align_up_u32((uint32_t)built->arena.size(), FREEPVR_MOE_CACHELINE_BYTES);
+    uint32_t padded = 0;
+    if (!align_up_u32((uint32_t)built->arena.size(), FREEPVR_MOE_CACHELINE_BYTES, &padded)) {
+        status->fail("weight arena overflows 32 bits");
+        return false;
+    }
     if (padded != built->arena.size()) {
         built->arena.resize(padded, 0);
     }
@@ -719,6 +807,86 @@ int self_test_math() {
     if (f32_bits(fp16_to_fp32(0x3C00u)) != f32_bits(1.0f)) {
         return fail_msg("fp16 decoder drifted");
     }
+    {
+        std::vector<int> bad(33, 8);
+        if (!pack_q4_0_matrix(bad, 1.0f).empty() || !pack_q4_g64_matrix(bad, 1.0f, 8.0f).empty()) {
+            return fail_msg("pack accepted a non-multiple row");
+        }
+    }
+    {
+        Problem problem;
+        problem.hidden_dim = 0;
+        problem.n_dim = 1;
+        problem.slice_budget = 32;
+        problem.max_workgroups = 8;
+        Built built;
+        Status local;
+        if (build_problem(problem, &built, &local)) {
+            return fail_msg("build accepted an empty hidden dimension");
+        }
+    }
+    {
+        Problem problem;
+        problem.hidden_dim = 33;
+        problem.n_dim = 1;
+        problem.slice_budget = 32;
+        problem.max_workgroups = 8;
+        ExpertBlob expert;
+        expert.expert_id = 1;
+        expert.format = FREEPVR_MOE_FORMAT_Q4_0;
+        expert.blob = std::vector<uint8_t>(18, 0);
+        problem.experts.push_back(expert);
+        std::vector<std::pair<uint32_t, float> > routes;
+        routes.push_back(std::make_pair(1u, 1.0f));
+        problem.routes.push_back(routes);
+        std::vector<float> x(33, 0.0f);
+        problem.activations.push_back(x);
+        Built built;
+        Status local;
+        if (build_problem(problem, &built, &local)) {
+            return fail_msg("build accepted Q4_0 K=33");
+        }
+    }
+    {
+        Problem problem;
+        problem.hidden_dim = 32;
+        problem.n_dim = 1;
+        problem.slice_budget = 32;
+        problem.max_workgroups = 8;
+        ExpertBlob expert;
+        expert.expert_id = 1;
+        expert.format = 7u;
+        expert.blob = std::vector<uint8_t>(64, 0);
+        problem.experts.push_back(expert);
+        std::vector<std::pair<uint32_t, float> > routes;
+        routes.push_back(std::make_pair(1u, 1.0f));
+        problem.routes.push_back(routes);
+        std::vector<float> x(32, 0.0f);
+        problem.activations.push_back(x);
+        Built built;
+        Status local;
+        if (build_problem(problem, &built, &local)) {
+            return fail_msg("build accepted an unknown expert format");
+        }
+    }
+    {
+        std::vector<uint8_t> arena(18, 0);
+        std::vector<float> short_x(8, 0.0f);
+        Status local;
+        float ignored = dot_q4_0(arena, 0, 0, FREEPVR_MOE_QK4_0, short_x, &local);
+        (void)ignored;
+        if (local.ok) {
+            return fail_msg("dot accepted a short activation row");
+        }
+    }
+    {
+        Status local;
+        std::vector<Dispatch> overflow_plan = plan_dispatches(4, 0xFFFFFFFFu, 0xFFFFFFFFu, &local);
+        (void)overflow_plan;
+        if (local.ok) {
+            return fail_msg("dispatch plan accepted an overflowing cap");
+        }
+    }
     return 0;
 }
 
@@ -882,6 +1050,9 @@ int check_fixture(const char* path) {
             expect_union = parse_u32_list(tok, 1);
         } else if (op == "deduped" && tok.size() == 4u) {
             uint32_t token = (uint32_t)std::strtoul(tok[1].c_str(), 0, 10);
+            if (token > 1000000u) {
+                return fail_msg("deduped token index out of range");
+            }
             float weight = 0.0f;
             if (!parse_f32(tok[3], &weight, &status)) {
                 return fail_msg(status.error);
@@ -905,6 +1076,9 @@ int check_fixture(const char* path) {
             expect_push.push_back(blob);
         } else if ((op == "claim_rr" || op == "claim_ordered") && tok.size() >= 3u) {
             uint32_t disp = (uint32_t)std::strtoul(tok[1].c_str(), 0, 10);
+            if (disp > 1000000u) {
+                return fail_msg("claim dispatch index out of range");
+            }
             std::vector<std::vector<std::vector<uint32_t> > >* dst = op == "claim_rr" ? &expect_rr : &expect_ordered;
             if (dst->size() <= disp) {
                 dst->resize(disp + 1u);

@@ -248,6 +248,12 @@ def _g64_row_bytes(k_dim: int) -> int:
 
 
 def dot_q4_0(blob: bytes, weight_off: int, row: int, k_dim: int, x_row: Sequence[float]) -> float:
+    if weight_off < 0 or row < 0 or k_dim < 0:
+        raise MoeError("Q4_0 dot offsets must be non-negative")
+    if k_dim % QK4_0 != 0:
+        raise MoeError("Q4_0 K must be a multiple of 32")
+    if len(x_row) != k_dim:
+        raise MoeError("Q4_0 activation width does not match K")
     nblocks = k_dim // QK4_0
     acc = f32(0.0)
     row_base = weight_off + row * nblocks * Q4_0_BLOCK_BYTES
@@ -268,6 +274,12 @@ def dot_q4_0(blob: bytes, weight_off: int, row: int, k_dim: int, x_row: Sequence
 
 
 def dot_q4_g64(blob: bytes, weight_off: int, row: int, k_dim: int, x_row: Sequence[float]) -> float:
+    if weight_off < 0 or row < 0 or k_dim < 0:
+        raise MoeError("group-64 dot offsets must be non-negative")
+    if k_dim % QK4_G64 != 0:
+        raise MoeError("group-64 K must be a multiple of 64")
+    if len(x_row) != k_dim:
+        raise MoeError("group-64 activation width does not match K")
     nblocks = k_dim // QK4_G64
     acc = f32(0.0)
     for b in range(nblocks):

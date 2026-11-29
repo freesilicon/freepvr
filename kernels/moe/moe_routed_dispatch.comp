@@ -150,9 +150,21 @@ float dot_q4_g64(uint weight_off, uint row, uint k_dim, uint token) {
 }
 
 void eval_tile(uint tile_index) {
+    if (tile_index >= uint(tiles.desc.length())) {
+        return;
+    }
     uint token = tiles.desc[tile_index].token_index;
+    if (token >= pc.batch_tokens) {
+        return;
+    }
+    if (token >= uint(token_buf.desc.length())) {
+        return;
+    }
     uint row_begin = tiles.desc[tile_index].row_begin;
     uint row_count = tiles.desc[tile_index].row_count;
+    if (row_count > 128u) {
+        row_count = 128u;
+    }
     uint nexp = token_buf.desc[token].expert_count;
     if (nexp > 8u) {
         nexp = 8u;
@@ -163,8 +175,18 @@ void eval_tile(uint tile_index) {
         for (uint e = 0u; e < 8u; e++) {
             if (e < nexp) {
                 uint slot = token_buf.desc[token].expert_index[e];
-                uint fmt = experts.desc[slot].format;
+                if (slot >= uint(experts.desc.length())) {
+                    continue;
+                }
+                uint weight_bytes = experts.desc[slot].weight_bytes;
                 uint weight_off = experts.desc[slot].weight_offset;
+                if (weight_off + weight_bytes < weight_off) {
+                    continue;
+                }
+                if (weight_off + weight_bytes > uint(weights.words.length()) * 4u) {
+                    continue;
+                }
+                uint fmt = experts.desc[slot].format;
                 float partial = 0.0;
                 if (fmt == 0u) {
                     partial = dot_q4_0(weight_off, row, pc.hidden_dim, token);
