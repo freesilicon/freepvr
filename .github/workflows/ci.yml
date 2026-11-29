@@ -33,6 +33,7 @@ jobs:
           python3 tools/freeusc/rgx_sh_parser.py --self-test
           python3 tools/freeusc/gen_spirv_probes.py --self-test
           python3 tools/freecs/freecs_packet_validator.py --self-test
+          python3 tools/moe/moe_reference.py --self-test
           python3 freepvr-twin/freecs-validate --self-test
           python3 freepvr-twin/freeusc-sim --self-test
           python3 freepvr-twin/freeusc-sim --mesa-proof
@@ -43,10 +44,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Vulkan headers, glslang-tools, and spirv-tools
+      - name: Install Vulkan headers, a C++ compiler, glslang-tools, and spirv-tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc libvulkan-dev glslang-tools spirv-tools
+          sudo apt-get install -y gcc g++ libvulkan-dev glslang-tools spirv-tools
 
       - name: Compile standalone C11 Vulkan probe sweeper
         run: |
@@ -60,3 +61,16 @@ jobs:
           python3 tools/freeusc/gen_spirv_probes.py \
             --out-dir build/spirv-check \
             --target-env vulkan1.2
+
+      - name: Validate the Volcanic routed MoE kernel
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -Werror=comment \
+            -I kernels/moe \
+            -o build/moe_host_reference \
+            kernels/moe/moe_host_reference.cpp \
+            -lvulkan
+          ./build/moe_host_reference
+          FREEPVR_REQUIRE_TOOLCHAIN=1 \
+            FREEPVR_MOE_HOST_BIN="$PWD/build/moe_host_reference" \
+            python3 -m unittest tests.test_moe_volcanic -v
+          python3 tools/moe/moe_reference.py --validate-spirv

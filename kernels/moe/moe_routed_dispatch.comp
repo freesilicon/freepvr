@@ -1,0 +1,196 @@
+#version 460
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 FreePVR Contributors
+//
+// Routed MoE dispatch for PowerVR Volcanic DXT-48-1536.
+// local_size_x = 128 matches the 2-SPU / 128-wide subgroup.
+//
+// One dispatch covers a batch. Each workgroup claims tiles with a single
+// monotonic atomicAdd and stops after max_tiles_per_wg claims. Output rows do
+// not overlap, so no cross-workgroup lock, poll, or device-scope fence is used.
+// The host zeroes tile_cursor before the dispatch and sizes max_tiles_per_wg
+// so the claim loop stays inside a finite slice.
+//
+// Q4_0: 18-byte block, fp16 scale, 32 nibbles, value = scale * (nibble - 8).
+//   qs[j] low nibble is element j, high nibble is element j+16.
+//   Dot order is that unpack order, not a second pass over K.
+// Group-64 affine: 64-byte block, value = scale * (nibble - zero).
+//   qs byte j holds elements 2*j and 2*j+1. Dot order is element order.
+// y[token, row] = sum_k route_w[k] * expert_k(x[token]) over the deduped list.
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+struct TileDesc {
+    uint token_index;
+    uint row_begin;
+    uint row_count;
+    uint reserved0;
+    uint pad[12];
+};
+
+struct TokenRoute {
+    uint expert_count;
+    uint reserved0;
+    uint expert_index[8];
+    float route_w[8];
+    uint pad[14];
+};
+
+struct ExpertDesc {
+    uint expert_id;
+    uint format;
+    uint k_dim;
+    uint n_dim;
+    uint weight_offset;
+    uint weight_bytes;
+    uint blocks_per_row;
+    uint reserved0;
+    uint pad[8];
+};
+
+layout(std430, set = 0, binding = 0) buffer CounterBuf {
+    uint tile_cursor;
+    uint pad[15];
+} counters;
+
+layout(std430, set = 0, binding = 1) buffer TileBuf {
+    TileDesc desc[];
+} tiles;
+
+layout(std430, set = 0, binding = 2) buffer TokenBuf {
+    TokenRoute desc[];
+} token_buf;
+
+layout(std430, set = 0, binding = 3) buffer ExpertBuf {
+    ExpertDesc desc[];
+} experts;
+
+layout(std430, set = 0, binding = 4) buffer WeightBuf {
+    uint words[];
+} weights;
+
+layout(std430, set = 0, binding = 5) buffer ActBuf {
+    float v[];
+} acts;
+
+layout(std430, set = 0, binding = 6) buffer OutBuf {
+    float v[];
+} outs;
+
+layout(push_constant) uniform Push {
+    uint tile_count;
+    uint max_tiles_per_wg;
+    uint hidden_dim;
+    uint n_dim;
+    uint batch_tokens;
+    uint rows_per_tile;
+    uint flags;
+    uint reserved0;
+} pc;
+
+shared uint claimed_tile;
+
+uint load_u8(uint byte_off) {
+    uint word = weights.words[byte_off >> 2u];
+    uint shift = (byte_off & 3u) << 3u;
+    return (word >> shift) & 0xFFu;
+}
+
+float load_f16(uint byte_off) {
+    uint bits = load_u8(byte_off) | (load_u8(byte_off + 1u) << 8u);
+    return unpackHalf2x16(bits).x;
+}
+
+float load_f32(uint byte_off) {
+    uint bits = load_u8(byte_off)
+        | (load_u8(byte_off + 1u) << 8u)
+        | (load_u8(byte_off + 2u) << 16u)
+        | (load_u8(byte_off + 3u) << 24u);
+    return uintBitsToFloat(bits);
+}
+
+float x_at(uint token, uint k) {
+    return acts.v[token * pc.hidden_dim + k];
+}
+
+float dot_q4_0(uint weight_off, uint row, uint k_dim, uint token) {
+    uint nblocks = k_dim >> 5u;
+    float acc = 0.0;
+    uint row_base = weight_off + row * nblocks * 18u;
+    for (uint b = 0u; b < nblocks; b++) {
+        uint blk = row_base + b * 18u;
+        float d = load_f16(blk);
+        for (uint j = 0u; j < 16u; j++) {
+            uint q = load_u8(blk + 2u + j);
+            float w0 = d * (float(q & 0x0Fu) - 8.0);
+            float w1 = d * (float(q >> 4u) - 8.0);
+            uint k0 = (b << 5u) + j;
+            acc += w0 * x_at(token, k0);
+            acc += w1 * x_at(token, k0 + 16u);
+        }
+    }
+    return acc;
+}
+
+float dot_q4_g64(uint weight_off, uint row, uint k_dim, uint token) {
+    uint nblocks = k_dim >> 6u;
+    float acc = 0.0;
+    for (uint b = 0u; b < nblocks; b++) {
+        uint blk = weight_off + (row * nblocks + b) * 64u;
+        float scale = load_f32(blk);
+        float zero = load_f32(blk + 4u);
+        for (uint i = 0u; i < 64u; i++) {
+            uint packed = load_u8(blk + 16u + (i >> 1u));
+            uint nibble = (packed >> ((i & 1u) << 2u)) & 0x0Fu;
+            float w = scale * (float(nibble) - zero);
+            acc += w * x_at(token, (b << 6u) + i);
+        }
+    }
+    return acc;
+}
+
+void eval_tile(uint tile_index) {
+    uint token = tiles.desc[tile_index].token_index;
+    uint row_begin = tiles.desc[tile_index].row_begin;
+    uint row_count = tiles.desc[tile_index].row_count;
+    uint nexp = token_buf.desc[token].expert_count;
+    if (nexp > 8u) {
+        nexp = 8u;
+    }
+    uint row = row_begin + gl_LocalInvocationID.x;
+    if (gl_LocalInvocationID.x < row_count && row < pc.n_dim) {
+        float acc = 0.0;
+        for (uint e = 0u; e < 8u; e++) {
+            if (e < nexp) {
+                uint slot = token_buf.desc[token].expert_index[e];
+                uint fmt = experts.desc[slot].format;
+                uint weight_off = experts.desc[slot].weight_offset;
+                float partial = 0.0;
+                if (fmt == 0u) {
+                    partial = dot_q4_0(weight_off, row, pc.hidden_dim, token);
+                } else if (fmt == 1u) {
+                    partial = dot_q4_g64(weight_off, row, pc.hidden_dim, token);
+                }
+                acc += token_buf.desc[token].route_w[e] * partial;
+            }
+        }
+        outs.v[token * pc.n_dim + row] = acc;
+    }
+}
+
+void main() {
+    // Cap is uniform. Only invocation 0 claims. Every lane observes the same
+    // tile id, then either leaves the loop or evaluates that tile.
+    for (uint claim_i = 0u; claim_i < pc.max_tiles_per_wg; claim_i++) {
+        if (gl_LocalInvocationID.x == 0u) {
+            claimed_tile = atomicAdd(counters.tile_cursor, 1u);
+        }
+        barrier();
+        uint tile = claimed_tile;
+        if (tile >= pc.tile_count) {
+            break;
+        }
+        eval_tile(tile);
+        barrier();
+    }
+}

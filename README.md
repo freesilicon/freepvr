@@ -27,6 +27,7 @@ FreePVR packages these two clean-room tracks plus a 33-shader differential SPIR-
 | **`FreeCS` Tools** | [`tools/freecs/`](tools/freecs/freecs_packet_validator.py) | Offline packer/decoder and proof-vector validator for DCE, `TA_STATE_HEADER`, `PBESTATE`, `TEXSTATE`, and `RGX_CR_SOFT_RESET` | `csbgen` XML cross-check |
 | **Digital Twin** | [`freepvr-twin/`](freepvr-twin/README.md) | Offline Volcanic CSB/FW-ABI validator (`freecs-validate`), 128-lane USC compute shader simulator (`freeusc-sim`), and `REWARD-SCHEMA.json` (`freesilicon.twin.v1`) | Offline kernel verification & RL reward oracle |
 | **Differential Probes** | [`probes/`](probes/CAPTURE-MANIFEST.md) | 33 clean-room GLSL 4.60 1-op paired-twin compute shaders (`local_size_x = 128`), standalone C11 Vulkan capture sweeper, on-device capture manifest | Pixel 10 (`DXT`) vs. Pixel 11 (`CXTP`) silicon validation |
+| **Routed MoE kernel** | [`kernels/moe/`](kernels/moe/README.md) | 128-wide bounded workgroup-stealing MoE compute shader (Q4_0 and group-64 INT4 affine) plus CPU reference | Offline SPIR-V validation and FP32 parity |
 
 ---
 
@@ -46,6 +47,7 @@ python3 tools/freeusc/volcanic_bitdiff.py --self-test
 python3 tools/freeusc/rgx_sh_parser.py --self-test
 python3 tools/freeusc/gen_spirv_probes.py --self-test
 python3 tools/freecs/freecs_packet_validator.py --self-test
+python3 tools/moe/moe_reference.py --self-test
 ```
 
 ### Optional: Compile SPIR-V Probes & On-Device Sweeper
@@ -91,6 +93,8 @@ All 13 hardware interface gaps needed for Volcanic Phase 4 bring-up are closed i
 ├── LICENSE                                  # Apache-2.0
 ├── README.md
 ├── .github/workflows/ci.yml                 # Clean-room audit, offline tests, C11 & SPIR-V validation
+├── kernels/
+│   └── moe/                                 # Bounded 128-wide routed MoE compute kernel + host ABI
 ├── probes/
 │   ├── CAPTURE-MANIFEST.md                  # On-device VK_KHR_pipeline_binary capture runbook
 │   ├── vk_pipeline_cache_sweeper.c          # Standalone C11 Vulkan 1.2 probe sweeper
@@ -105,14 +109,17 @@ All 13 hardware interface gaps needed for Volcanic Phase 4 bring-up are closed i
 │       ├── VOLCANIC-USC-OPCODES.md          # FreeUSC Ops: ALU, bitwise, DMA/BDA, SMP/ITR/EMI/PSB, subgroups
 │       └── RGX-SH-INVENTORY.md              # Structural inventory of TQ shader container format
 ├── tests/
-│   └── test_freepvr_offline.py              # Offline unittest/pytest suite (zero hardware needed)
+│   ├── test_freepvr_offline.py              # Offline unittest/pytest suite (zero hardware needed)
+│   └── test_moe_volcanic.py                 # Routed MoE ABI, parity, and shader lint
 └── tools/
     ├── freecs/
     │   └── freecs_packet_validator.py       # FreeCS packet/CR bitfield packer & proof-vector validator
-    └── freeusc/
-        ├── gen_spirv_probes.py              # 33-probe 1-op paired-twin GLSL/SPIR-V generator
-        ├── rgx_sh_parser.py                 # rgx.sh container parser & chunk extractor
-        └── volcanic_bitdiff.py              # Pipeline-cache parser, USC framer & paired-twin bit-differ
+    ├── freeusc/
+    │   ├── gen_spirv_probes.py              # 33-probe 1-op paired-twin GLSL/SPIR-V generator
+    │   ├── rgx_sh_parser.py                 # rgx.sh container parser & chunk extractor
+    │   └── volcanic_bitdiff.py              # Pipeline-cache parser, USC framer & paired-twin bit-differ
+    └── moe/
+        └── moe_reference.py                 # Routed MoE CPU reference and shader lint
 ```
 
 ---
