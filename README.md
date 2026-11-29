@@ -17,16 +17,16 @@ Modern Pixel Tensor SoCs pair Google's custom CPU/TPU blocks with **Imagination 
 - **Completely new shader machine code (`FreeUSC`)**: Replaces Rogue's byte-aligned 3-phase instruction groups with variable-length 1–4 × 32-bit little-endian words framed by bit 31 (`EOI`), 17 opcode families, 16 canonical register banks, re-indexed special registers/constants, inline data fences, and **128-wide SIMD subgroups**.
 - **Completely new geometry command stream & state descriptors (`FreeCS`)**: Replaces Rogue's 32-bit `VDMCTRL` stream with a two-level **64-bit QWORD Draw Call Engine (DCE)**, an indirect 16-byte Pixel Shader Descriptor Table, 32K (15-bit) texture/surface coordinates, raw byte-addressed 48-bit virtual addresses in `PBESTATE`/`TEXSTATE`, multi-word ZLS v2, and a new 6-step `RGX_CR_SOFT_RESET` sequence.
 
-FreePVR packages these two clean-room tracks plus a 33-shader differential SPIR-V probe bench into one standalone, zero-blob repository:
+FreePVR packages these two clean-room tracks plus a 37-shader differential SPIR-V probe bench into one standalone, zero-blob repository:
 
 | Component | Path | Scope | Upstream Consumer |
 | --- | --- | --- | --- |
 | **`FreeUSC` Specs** | [`spec/freeusc/`](spec/freeusc/VOLCANIC-USC-ISA-MAP.md) | 17-family Volcanic USC word framing, 16 canonical banks, `SR 0..60`, `SC 0..127`, `CTRL`/`COND`, full ALU/Bitwise/DMA/SMP/ITR/EMI/PSB opcodes, 40/64-bit BDA, 128-wide subgroups, active BRNs | Mesa `src/imagination/pco/` |
 | **`FreeCS` Specs** | [`spec/freecs/`](spec/freecs/VDM-PPP-CLEANROOM-SPEC.md) | 64-bit QWORD DCE (`vdm`), Volcanic `PPP_STATE` + 16B Pixel Shader Table, `RGX_CR_SOFT_RESET`, `S7_TOP` ISP/ZLS v2, `PBESTATE`, `TEXSTATE`, `CDM`/`PDS` deltas | Mesa `src/imagination/csbgen/volcanic/`, `pvr/`, Linux `drm/imagination` |
-| **`FreeUSC` Tools** | [`tools/freeusc/`](tools/freeusc/volcanic_bitdiff.py) | Offline Volcanic USC instruction framer, Vulkan pipeline-cache / `VK_KHR_pipeline_binary` bit-diff & opcode clusterer, `rgx.sh` container parser, 33-probe SPIR-V generator | Offline host verification & compiler bring-up |
+| **`FreeUSC` Tools** | [`tools/freeusc/`](tools/freeusc/volcanic_bitdiff.py) | Offline Volcanic USC instruction framer, Vulkan pipeline-cache / `VK_KHR_pipeline_binary` bit-diff & opcode clusterer, `rgx.sh` container parser, 37-probe SPIR-V generator | Offline host verification & compiler bring-up |
 | **`FreeCS` Tools** | [`tools/freecs/`](tools/freecs/freecs_packet_validator.py) | Offline packer/decoder and proof-vector validator for DCE, `TA_STATE_HEADER`, `PBESTATE`, `TEXSTATE`, and `RGX_CR_SOFT_RESET` | `csbgen` XML cross-check |
 | **Digital Twin** | [`freepvr-twin/`](freepvr-twin/README.md) | Offline Volcanic CSB/FW-ABI validator (`freecs-validate`), 128-lane USC compute shader simulator (`freeusc-sim`), and `REWARD-SCHEMA.json` (`freesilicon.twin.v1`) | Offline kernel verification & RL reward oracle |
-| **Differential Probes** | [`probes/`](probes/CAPTURE-MANIFEST.md) | 33 clean-room GLSL 4.60 1-op paired-twin compute shaders (`local_size_x = 128`), standalone C11 Vulkan capture sweeper, on-device capture manifest | Pixel 10 (`DXT`) vs. Pixel 11 (`CXTP`) silicon validation |
+| **Differential Probes** | [`probes/`](probes/CAPTURE-MANIFEST.md) | 37 clean-room GLSL 4.60 1-op paired-twin compute shaders (`local_size_x = 128`), standalone C11 Vulkan capture sweeper, on-device capture manifest | Pixel 10 (`DXT`) vs. Pixel 11 (`CXTP`) silicon validation |
 
 ---
 
@@ -50,7 +50,7 @@ python3 tools/freecs/freecs_packet_validator.py --self-test
 
 ### Optional: Compile SPIR-V Probes & On-Device Sweeper
 
-Binary `.spv` files are intentionally **not committed** to this repository; only the 33 human-readable GLSL `.comp` sources are tracked under [`probes/spirv/`](probes/spirv/). To regenerate and validate all 33 SPIR-V 1.5 (`vulkan1.2`) binaries locally (requires `glslangValidator` and `spirv-val`):
+Binary `.spv` files are intentionally **not committed** to this repository; only the 37 human-readable GLSL `.comp` sources are tracked under [`probes/spirv/`](probes/spirv/). To regenerate and validate all 37 SPIR-V 1.5 (`vulkan1.2`) binaries locally (requires `glslangValidator` and `spirv-val`):
 
 ```bash
 python3 tools/freeusc/gen_spirv_probes.py --out-dir local-captures/spv --keep-disasm
@@ -94,7 +94,7 @@ All 13 hardware interface gaps needed for Volcanic Phase 4 bring-up are closed i
 ├── probes/
 │   ├── CAPTURE-MANIFEST.md                  # On-device VK_KHR_pipeline_binary capture runbook
 │   ├── vk_pipeline_cache_sweeper.c          # Standalone C11 Vulkan 1.2 probe sweeper
-│   └── spirv/                               # 33 clean-room GLSL 4.60 .comp sources + manifest (zero .spv blobs)
+│   └── spirv/                               # 37 clean-room GLSL 4.60 .comp sources + manifest (zero .spv blobs)
 ├── scripts/
 │   └── clean-room-audit.sh                  # Enforces zero blobs, zero vendor code, zero PII/paths
 ├── spec/
@@ -110,7 +110,7 @@ All 13 hardware interface gaps needed for Volcanic Phase 4 bring-up are closed i
     ├── freecs/
     │   └── freecs_packet_validator.py       # FreeCS packet/CR bitfield packer & proof-vector validator
     └── freeusc/
-        ├── gen_spirv_probes.py              # 33-probe 1-op paired-twin GLSL/SPIR-V generator
+        ├── gen_spirv_probes.py              # 37-probe 1-op paired-twin GLSL/SPIR-V generator
         ├── rgx_sh_parser.py                 # rgx.sh container parser & chunk extractor
         └── volcanic_bitdiff.py              # Pipeline-cache parser, USC framer & paired-twin bit-differ
 ```

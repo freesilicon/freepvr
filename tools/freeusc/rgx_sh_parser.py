@@ -106,7 +106,10 @@ class ContainerInfo:
 
 
 def parse_rgx_sh(path: Path) -> Tuple[ContainerInfo, List[ShaderEntry], bytes]:
-    data = path.read_bytes()
+    try:
+        data = path.read_bytes()
+    except OSError as e:
+        raise ValueError(f"Cannot read rgx.sh container {path}: {e}") from e
     file_size = len(data)
     if file_size < HEADER_STRUCT.size:
         raise ValueError(f"File too small for rgx.sh header: {file_size} bytes")

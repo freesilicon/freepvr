@@ -767,8 +767,8 @@ def main() -> int:
             assert "local_size_x = 128" in p.glsl, f"Missing 128-wide workgroup in {p.name}"
             assert p.glsl.startswith("#version 460\n// SPDX-License-Identifier: Apache-2.0\n"), p.name
             comp_file = args.out_dir / f"{p.name}.comp"
-            if comp_file.exists():
-                assert comp_file.read_text() == p.glsl, f"GLSL drift in {comp_file}"
+            assert comp_file.exists(), f"Missing {comp_file} (self-test requires the full .comp corpus)"
+            assert comp_file.read_text() == p.glsl, f"GLSL drift in {comp_file}"
         print(f"[self-test] PASS: {len(PROBES)} paired-twin GLSL probes verified (128-wide, twin graph valid, repo parity OK)")
         return 0
 
