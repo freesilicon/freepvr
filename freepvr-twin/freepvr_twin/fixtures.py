@@ -44,9 +44,12 @@ from .freeusc_isa import (
     encode_cond,
     encode_ctrl,
     encode_dma,
+    encode_emitpix,
+    encode_emi,
     encode_fop,
     encode_int,
     encode_mov,
+    encode_smp,
 )
 from .freeusc_sim import GlobalMemory, SUBGROUP_SIZE, VolcanicUSCState, evaluate_compute_shader
 
@@ -433,5 +436,100 @@ def build_valid_freecs_bundle() -> Dict[str, Any]:
             "expected_pt_pa": 0x88EFE9000,
             "pte": encode_mmuv4_pte(0x88EFEA000, axcache=MMUV4_AXCACHE_UNCACHED),
             "expected_page_pa": 0x88EFEA000,
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Clean-room Stage G4.4 smoke fixtures: clear color, colored triangle, textured quad
+# ---------------------------------------------------------------------------
+
+def build_clear_color_fragment_words(clear_u32: int = 0xFF3366CC) -> List[int]:
+    """Fragment shader: EMITPIX pout0 = clear color; end_flag set; CTRL.END."""
+    r = lambda i: Reg(Bank.TEMP, i)
+    sl = lambda i: Reg(Bank.SLOT, i)
+    words: List[int] = []
+    words += encode_ctrl(CtrlOp.LIMM, dst=0, imm=clear_u32 & 0xFFFFFFFF, bcc=4)
+    words += encode_int(IntOp.IMOV, r(0), sl(0))
+    words += encode_emitpix(0, r(0), end_flag=True, fence_set=1)
+    words += encode_ctrl(CtrlOp.END, fence_wait=1)
+    return words
+
+
+def build_single_triangle_vertex_words() -> List[int]:
+    """Vertex shader: two UVSW writes + final write_emit_endtask; CTRL.END."""
+    r = lambda i: Reg(Bank.TEMP, i)
+    imm = lambda v: Reg(Bank.IMM, v)
+    words: List[int] = []
+    words += encode_int(IntOp.IMOV, r(0), Reg(Bank.SR, 14))
+    words += encode_emi(14, imm(0), r(0))  # uvsw.write slot0 = sr14
+    words += encode_emi(14, imm(1), r(0))
+    words += encode_emi(20, imm(2), r(0))  # uvsw.write_emit_endtask slot2
+    words += encode_ctrl(CtrlOp.END)
+    return words
+
+
+def build_single_triangle_fragment_words(color_u32: int = 0xFF00FF00) -> List[int]:
+    r = lambda i: Reg(Bank.TEMP, i)
+    sl = lambda i: Reg(Bank.SLOT, i)
+    words: List[int] = []
+    words += encode_ctrl(CtrlOp.LIMM, dst=0, imm=color_u32 & 0xFFFFFFFF, bcc=4)
+    words += encode_int(IntOp.IMOV, r(0), sl(0))
+    words += encode_emitpix(0, r(0), end_flag=True)
+    words += encode_ctrl(CtrlOp.END)
+    return words
+
+
+def build_textured_quad_fragment_words() -> List[int]:
+    """Fragment shader: SMP 2D sample at coord=r0, then EMITPIX pout0."""
+    r = lambda i: Reg(Bank.TEMP, i)
+    sh = lambda i: Reg(Bank.SH, i)
+    words: List[int] = []
+    words += encode_int(IntOp.IMOV, r(0), Reg(Bank.SR, 14))  # coord = lane id (mock UV)
+    words += encode_smp(r(1), r(0), img_base=sh(0), smp_base=sh(2), dmn=1, lodm=0, fence_set=1)
+    words += encode_emitpix(0, r(1), end_flag=True, fence_wait=1)
+    words += encode_ctrl(CtrlOp.END, fence_wait=1)
+    return words
+
+
+def build_valid_3d_job_bundle() -> Dict[str, Any]:
+    """Valid GEOM+FRAG+HWRT 3D job bundle for validate_3d_job_bundle()."""
+    from .g3d import (
+        encode_vdm_index_list,
+        encode_vdm_pds_state,
+        encode_vdm_ppp_state,
+        encode_vdm_stream_terminate,
+    )
+
+    vdm = (
+        encode_vdm_ppp_state(0x8000300000)
+        + encode_vdm_pds_state(0x8000300010, 0x8000300100)
+        + encode_vdm_index_list(topology=4, prim_count=3, index_addr=0x8000400000, index_type=1)
+        + encode_vdm_stream_terminate()
+    )
+    pbe_va = 0x8000100005
+    pbe_sw = [
+        pbe_va & 0xFFFFFFFF,
+        (1 << 29) | (2 << 23) | (1 << 22) | ((pbe_va >> 32) & 0x1FFF) | (((pbe_va >> 47) & 1) << 13),
+        (1 << 2),
+    ]
+    pbe_rw = [
+        (2048 << 39) | (12 << 29) | (11 << 24) | (1 << 22) | (1 << 8) | (1 << 3),
+        (0 << 48) | (1079 << 32) | (0 << 16) | 2423,
+        3 << 32,
+    ]
+    return {
+        "geom": {
+            "vdm": vdm,
+            "ppp": {"words": [TA_HEADER_SINGLE_VP_PROOF] + [0] * 22, "screen_width": 1080, "screen_height": 2424},
+        },
+        "frag": {
+            "isp": {"isp_xtp_pipe_enable": 2, "isp_aa": 2, "te_aa": 5},
+            "pbe": {"state_words": pbe_sw, "reg_words": pbe_rw, "expected_va": pbe_va, "fb_width": 1080, "fb_height": 2424},
+        },
+        "hwrt": {},
+        "shaders": {
+            "vs_words": build_single_triangle_vertex_words(),
+            "fs_words": build_single_triangle_fragment_words(),
         },
     }

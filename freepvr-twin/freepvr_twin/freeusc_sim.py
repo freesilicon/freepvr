@@ -187,6 +187,15 @@ class VolcanicUSCState:
                 for lane in range(min(num_lanes, len(vals))):
                     self.vi[k][lane] = int(vals[lane]) & U32_MASK
 
+        # G4.3 graphics state: UVSW vertex outputs, POUT pixel buffer, SMP mock texture.
+        self.vertex_outputs: List[Dict[int, int]] = [{} for _ in range(num_lanes)]
+        self.vertex_tasks: int = 0
+        self.pout: List[List[int]] = [[0] * num_lanes for _ in range(32)]
+        self.emi_sequencer: List[Tuple[int, int]] = []  # (pc, op)
+        self.psb_emit_count: int = 0
+        self.texture_pixels: Optional[Dict[int, int]] = None  # coord -> u32 mock texture lookup
+        self.smp_calls: int = 0
+
         # Track peak register usage for SRAM footprint accounting
         self.max_temp_used = 0
         self.max_sh_used = max(sh_init.keys(), default=-1) + 1 if sh_init else 0
@@ -912,6 +921,84 @@ def simulate_words(
                 idx += 1
                 continue
 
+            elif fam == "EMI":
+                cycle_cost += 6
+                op = int(f["op"])
+                src0 = f["src0"]  # type: ignore[assignment]
+                src1 = f["src1"]  # type: ignore[assignment]
+                state.emi_sequencer.append((inst.pc, op))
+                for lane in state.active_lanes(int(f["cc"])):
+                    if op in (14, 20):  # uvsw.write / uvsw.write_emit_endtask
+                        if src0.bank == Bank.IMM:
+                            slot_idx = src0.index
+                        elif src0.bank in (Bank.TEMP, Bank.VI, Bank.SH, Bank.SLOT):
+                            slot_idx = state.read_reg(src0, lane) & 0xFF
+                        else:
+                            raise ValueError(f"EMI op {op} has invalid src0 slot register {src0} at @{inst.pc}")
+                        if slot_idx > 255:
+                            raise ValueError(f"UVSW output slot {slot_idx} exceeds 255 at @{inst.pc}")
+                        val = state.read_reg(src1, lane)
+                        state.vertex_outputs[lane][slot_idx] = val
+                        if op == 20:
+                            state.vertex_tasks += 1
+                    elif op == 16:  # uvsw.endtask
+                        state.vertex_tasks += 1
+                    elif op in (15, 17, 19):  # emit variants (mock: count as task)
+                        state.vertex_tasks += 1
+                    elif op == 18:  # cut: no-op mock
+                        pass
+                    elif op in (12, 13):  # isp read: write 0
+                        state.write_reg(f["dst"], lane, 0)  # type: ignore[arg-type]
+                    else:
+                        raise ValueError(f"Unsupported EMI op={op} in offline simulator at @{inst.pc}")
+                idx += 1
+                continue
+
+            elif fam == "SMP":
+                cycle_cost += 24
+                state.smp_calls += 1
+                dmn = int(f["dmn"])
+                lodm = int(f["lodm"])
+                dst = f["dst"]  # type: ignore[assignment]
+                coord = f["coord"]  # type: ignore[assignment]
+                if dmn > 3 or lodm > 4:
+                    raise ValueError(f"SMP invalid dmn={dmn} lodm={lodm} at @{inst.pc}")
+                for lane in state.active_lanes(int(f["cc"])):
+                    coord_v = state.read_reg(coord, lane)
+                    if state.texture_pixels is not None:
+                        tex_v = state.texture_pixels.get(coord_v, coord_v)
+                    else:
+                        tex_v = coord_v
+                    state.write_reg(dst, lane, tex_v)
+                idx += 1
+                continue
+
+            elif fam == "PSB_WR":
+                cycle_cost += 12
+                pout = int(f["pout"])
+                src0 = f["src0"]  # type: ignore[assignment]
+                end_flag = bool(f["end_flag"])
+                if pout > 31:
+                    raise ValueError(f"PSB_WR pout {pout} exceeds 31 at @{inst.pc}")
+                if src0.bank == Bank.NONE:
+                    raise ValueError(f"PSB_WR/EMITPIX has no source register at @{inst.pc}")
+                state.psb_emit_count += 1
+                for lane in state.active_lanes(int(f["cc"])):
+                    state.pout[pout][lane] = state.read_reg(src0, lane)
+                idx += 1
+                continue
+
+            elif fam == "PSB_RD":
+                cycle_cost += 6
+                pout = int(f["pout"])
+                dst = f["dst"]  # type: ignore[assignment]
+                if pout > 31:
+                    raise ValueError(f"PSB_RD pout {pout} exceeds 31 at @{inst.pc}")
+                for lane in state.active_lanes(int(f["cc"])):
+                    state.write_reg(dst, lane, state.pout[pout][lane])
+                idx += 1
+                continue
+
             else:
                 raise ValueError(f"Unsupported family {fam} in compute simulator at @{inst.pc}")
 
@@ -1066,4 +1153,173 @@ def evaluate_compute_shader(
         sram_bytes=sim.sram_bytes,
         sram_limit_bytes=VOLCANIC_USC_DEFAULT_SRAM_LIMIT,
         est_hw_us=sim.est_hw_us,
+    )
+
+
+# ---------------------------------------------------------------------------
+# G4.3 Graphics sequencing validators (UVSW / SMP / EMITPIX)
+# ---------------------------------------------------------------------------
+
+def validate_uvsw_sequence(words: Sequence[int], diags: Optional[List[Diagnostic]] = None) -> Tuple[bool, List[Diagnostic]]:
+    """Static UVSW sequencing check: exactly one terminal task, writes before endtask, no write after endtask."""
+    if diags is None:
+        diags = []
+    insts, errs = decode_stream(words)
+    if errs:
+        diags.append(Diagnostic(code="USC_DECODE_ERROR", severity="error", message=errs[0]))
+        return False, diags
+    emis = [(inst.pc, int(inst.fields["op"])) for inst in insts if inst.family == "EMI"]
+    if not emis:
+        diags.append(Diagnostic(code="UVSW_NO_EMIT", severity="error", message="Vertex shader has no EMI/UVSW instructions"))
+        return False, diags
+    end_ops = {16, 17, 20}
+    writes = [(pc, op) for pc, op in emis if op in (14, 20)]
+    ends = [(pc, op) for pc, op in emis if op in end_ops]
+    ok = True
+    if not ends:
+        diags.append(Diagnostic(code="UVSW_MISSING_ENDTASK", severity="error", message="Vertex shader missing uvsw.endtask / write_emit_endtask"))
+        ok = False
+    elif len(ends) != 1:
+        diags.append(Diagnostic(code="UVSW_MULTIPLE_ENDTASK", severity="error", message=f"Expected exactly one endtask, found {len(ends)} at {[p for p, _ in ends]}"))
+        ok = False
+    else:
+        end_pc = ends[0][0]
+        for pc, op in emis:
+            if pc > end_pc and op in (14, 20):
+                diags.append(Diagnostic(code="UVSW_WRITE_AFTER_ENDTASK", severity="error", message=f"uvsw.write at @{pc} after endtask at @{end_pc}", offset=pc * 4))
+                ok = False
+    if ends and len(writes) == 0:
+        diags.append(Diagnostic(code="UVSW_NO_WRITE", severity="error", message="Vertex shader has no uvsw.write before endtask"))
+        ok = False
+    return ok, diags
+
+
+def validate_smp(words: Sequence[int], diags: Optional[List[Diagnostic]] = None) -> Tuple[bool, List[Diagnostic]]:
+    """Static SMP validation: descriptor bounds, dimension and destination register checks."""
+    if diags is None:
+        diags = []
+    insts, errs = decode_stream(words)
+    if errs:
+        diags.append(Diagnostic(code="USC_DECODE_ERROR", severity="error", message=errs[0]))
+        return False, diags
+    ok = True
+    for inst in insts:
+        if inst.family != "SMP":
+            continue
+        f = inst.fields
+        if int(f["dmn"]) not in (0, 1, 2, 3):
+            diags.append(Diagnostic(code="SMP_DMN_INVALID", severity="error", message=f"SMP dmn={f['dmn']} invalid at @{inst.pc}", offset=inst.pc * 4))
+            ok = False
+        if int(f["lodm"]) not in (0, 1, 2, 3, 4):
+            diags.append(Diagnostic(code="SMP_LODM_INVALID", severity="error", message=f"SMP lodm={f['lodm']} invalid at @{inst.pc}", offset=inst.pc * 4))
+            ok = False
+        dst = f["dst"]
+        if dst.bank == Bank.NONE:
+            diags.append(Diagnostic(code="SMP_DEST_NONE", severity="error", message=f"SMP has no destination register at @{inst.pc}", offset=inst.pc * 4))
+            ok = False
+        img = f["img_base"]
+        smp = f["smp_base"]
+        if img.bank == Bank.NONE or smp.bank == Bank.NONE:
+            diags.append(Diagnostic(code="SMP_DESCRIPTOR_NONE", severity="error", message=f"SMP missing image/sampler descriptor at @{inst.pc}", offset=inst.pc * 4))
+            ok = False
+    return ok, diags
+
+
+def validate_emitpix_sequence(words: Sequence[int], diags: Optional[List[Diagnostic]] = None) -> Tuple[bool, List[Diagnostic]]:
+    """Static EMITPIX (PSB_WR) sequencing: at least one emit, final emit sets end_flag, no emit after final."""
+    if diags is None:
+        diags = []
+    insts, errs = decode_stream(words)
+    if errs:
+        diags.append(Diagnostic(code="USC_DECODE_ERROR", severity="error", message=errs[0]))
+        return False, diags
+    psbs = [inst for inst in insts if inst.family == "PSB_WR"]
+    if not psbs:
+        diags.append(Diagnostic(code="EMITPIX_NO_EMIT", severity="error", message="Fragment shader has no EMITPIX/PSB_WR instructions"))
+        return False, diags
+    ok = True
+    ends = [inst for inst in psbs if bool(inst.fields["end_flag"])]
+    if not ends:
+        diags.append(Diagnostic(code="EMITPIX_MISSING_END_FLAG", severity="error", message="Fragment shader missing EMITPIX end_flag on final pixel output"))
+        ok = False
+    elif len(ends) != 1:
+        diags.append(Diagnostic(code="EMITPIX_MULTIPLE_END_FLAGS", severity="error", message=f"Expected exactly one end_flag emit, found {len(ends)}"))
+        ok = False
+    else:
+        end_pc = ends[0].pc
+        for inst in psbs:
+            if inst.pc > end_pc:
+                diags.append(Diagnostic(code="EMITPIX_AFTER_END", severity="error", message=f"EMITPIX at @{inst.pc} after end_flag emit at @{end_pc}", offset=inst.pc * 4))
+                ok = False
+    return ok, diags
+
+
+def evaluate_graphics_shader(
+    words: Sequence[int],
+    *,
+    workload: str,
+    target: str = "volcanic-dxt-48-1536",
+    state: Optional[VolcanicUSCState] = None,
+    expected_vertex: Optional[Dict[int, int]] = None,
+    expected_pixel: Optional[Dict[int, Any]] = None,
+) -> Dict[str, Any]:
+    """Run a vertex/fragment USC stream with G4.3 sequencing validation + offline execution."""
+    t0 = time.perf_counter()
+    diags: List[Diagnostic] = []
+    st = state if state is not None else VolcanicUSCState(num_lanes=1)
+    insts, errs = decode_stream(words)
+    if errs:
+        diags.append(Diagnostic(code="USC_DECODE_ERROR", severity="error", message=errs[0]))
+    has_emi = any(i.family == "EMI" for i in insts) if not errs else False
+    has_psb = any(i.family == "PSB_WR" for i in insts) if not errs else False
+    if has_emi:
+        ok, _ = validate_uvsw_sequence(words, diags)
+    if has_psb:
+        ok2, _ = validate_emitpix_sequence(words, diags)
+    if any(i.family == "SMP" for i in insts) and not errs:
+        ok3, _ = validate_smp(words, diags)
+    sim = simulate_words(words, st, max_steps=100_000) if not any(d.severity == "error" for d in diags) else None
+    if sim is None:
+        sim = simulate_words(words, st, max_steps=100_000)
+        diags = list(diags) + [d for d in sim.diagnostics if d.code not in {x.code for x in diags}]
+    else:
+        for d in sim.diagnostics:
+            if d.code not in {x.code for x in diags}:
+                diags.append(d)
+    passed = sim.passed and not any(d.severity == "error" for d in diags)
+    fault_reason = sim.fault_reason
+    if passed and expected_vertex is not None:
+        got = st.vertex_outputs[0] if st.num_lanes >= 1 else {}
+        mism = {k: (got.get(k), v) for k, v in expected_vertex.items() if got.get(k) != (v & U32_MASK)}
+        if mism:
+            passed = False
+            fault_reason = f"UVSW_VERTEX_MISMATCH: {mism}"
+            diags.append(Diagnostic(code="UVSW_VERTEX_MISMATCH", severity="error", message=fault_reason))
+    if passed and expected_pixel is not None:
+        for pout_idx, exp in expected_pixel.items():
+            if isinstance(exp, (list, tuple)):
+                got_list = st.pout[int(pout_idx)][: len(exp)]
+                exp_list = [int(v) & U32_MASK for v in exp]
+            else:
+                got_list = st.pout[int(pout_idx)]
+                exp_list = [int(exp) & U32_MASK] * st.num_lanes
+            if got_list[: len(exp_list)] != exp_list:
+                passed = False
+                fault_reason = f"EMITPIX_PIXEL_MISMATCH: pout{int(pout_idx)} got {got_list} expected {exp_list}"
+                diags.append(Diagnostic(code="EMITPIX_PIXEL_MISMATCH", severity="error", message=fault_reason))
+                break
+    eval_ms = (time.perf_counter() - t0) * 1000.0
+    return make_verdict(
+        domain="freeusc",
+        target=target,
+        workload=workload,
+        passed=passed,
+        eval_ms=eval_ms,
+        checks={"vertex_outputs": st.vertex_outputs[0] if st.num_lanes else {}, "pout0": st.pout[0] if st.pout else [], "vertex_tasks": st.vertex_tasks, "smp_calls": st.smp_calls, "psb_emit_count": st.psb_emit_count},
+        diagnostics=diags,
+        fault_reason=fault_reason,
+        fault_severity=1.0 if not passed else 0.0,
+        sram_bytes=sim.sram_bytes if sim else 0,
+        sram_limit_bytes=VOLCANIC_USC_DEFAULT_SRAM_LIMIT,
+        est_hw_us=sim.est_hw_us if sim else 0.0,
     )

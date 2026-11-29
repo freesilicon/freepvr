@@ -29,6 +29,10 @@ from freepvr_twin.fixtures import (
     build_clean_bda_fma_kernel,
     build_clean_bitwise_loop_barrier_kernel,
     build_clean_subgroup_ballot_add_shuffle_kernel,
+    build_clear_color_fragment_words,
+    build_single_triangle_fragment_words,
+    build_single_triangle_vertex_words,
+    build_textured_quad_fragment_words,
     run_mesa_fma32,
     run_mesa_iadd_sg,
 )
@@ -38,6 +42,7 @@ from freepvr_twin.freeusc_sim import (
     SUBGROUP_SIZE,
     VolcanicUSCState,
     evaluate_compute_shader,
+    evaluate_graphics_shader,
 )
 from freepvr_twin.reward import validate_verdict_schema
 
@@ -203,7 +208,7 @@ def main() -> int:
     ap.add_argument("--hex", help="Space-separated hex 32-bit dwords")
     ap.add_argument(
         "--fixture",
-        choices=("iadd_sg", "fma32", "clean_bda_fma", "clean_bitwise_loop", "clean_subgroup", "clean_atomic"),
+        choices=("iadd_sg", "fma32", "clean_bda_fma", "clean_bitwise_loop", "clean_subgroup", "clean_atomic", "clear_color", "tri_vertex", "tri_fragment", "textured_quad"),
         help="Run a built-in shader fixture",
     )
     ap.add_argument("--disasm", action="store_true", help="Disassemble instructions per hardware ISA spec")
@@ -239,6 +244,10 @@ def main() -> int:
                 "clean_bitwise_loop": build_clean_bitwise_loop_barrier_kernel(),
                 "clean_subgroup": build_clean_subgroup_ballot_add_shuffle_kernel(),
                 "clean_atomic": build_clean_atomic_kernel(),
+                "clear_color": build_clear_color_fragment_words(),
+                "tri_vertex": build_single_triangle_vertex_words(),
+                "tri_fragment": build_single_triangle_fragment_words(),
+                "textured_quad": build_textured_quad_fragment_words(),
             }
             words = fmap[args.fixture]
         else:
@@ -246,6 +255,14 @@ def main() -> int:
                 v = run_mesa_iadd_sg()
             elif args.fixture == "fma32":
                 v = run_mesa_fma32()
+            elif args.fixture == "clear_color":
+                v = evaluate_graphics_shader(build_clear_color_fragment_words(), workload=args.workload, expected_pixel={0: 0xFF3366CC})
+            elif args.fixture == "tri_vertex":
+                v = evaluate_graphics_shader(build_single_triangle_vertex_words(), workload=args.workload, state=VolcanicUSCState(num_lanes=4))
+            elif args.fixture == "tri_fragment":
+                v = evaluate_graphics_shader(build_single_triangle_fragment_words(), workload=args.workload, expected_pixel={0: 0xFF00FF00})
+            elif args.fixture == "textured_quad":
+                v = evaluate_graphics_shader(build_textured_quad_fragment_words(), workload=args.workload, state=VolcanicUSCState(num_lanes=4))
             else:
                 clean = _run_clean_fixtures()
                 key_map = {

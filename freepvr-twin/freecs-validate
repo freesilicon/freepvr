@@ -143,9 +143,9 @@ def main() -> int:
     ap.add_argument("--input", type=Path, help="Path to JSON bundle or raw binary command stream")
     ap.add_argument(
         "--kind",
-        choices=("bundle", "cdm", "dce", "ppp"),
+        choices=("bundle", "cdm", "dce", "ppp", "3d-job"),
         default="bundle",
-        help="Input interpretation (default: bundle JSON)",
+        help="Input interpretation (default: bundle JSON; 3d-job = GEOM+FRAG+HWRT)",
     )
     ap.add_argument("--workload", default="cli-input", help="Workload name for verdict")
     ap.add_argument(
@@ -165,13 +165,19 @@ def main() -> int:
         ap.print_help()
         return 2
 
-    if args.kind == "bundle":
+    if args.kind in ("bundle", "3d-job"):
         payload: Dict[str, Any] = json.loads(args.input.read_text())
     else:
         raw = args.input.read_bytes()
         payload = {args.kind: raw}
 
-    verdict = validate_bundle(payload, workload=args.workload, target=args.target)
+    if args.kind == "3d-job":
+        from freepvr_twin.g3d import validate_3d_job_bundle
+
+        # JSON bundles encode word lists as lists; validate directly.
+        verdict = validate_3d_job_bundle(payload, workload=args.workload, target=args.target)
+    else:
+        verdict = validate_bundle(payload, workload=args.workload, target=args.target)
     print(json.dumps(verdict, indent=2))
     return 0 if verdict["pass"] else 1
 
