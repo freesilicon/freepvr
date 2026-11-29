@@ -45,6 +45,14 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 VK_CACHE_HEADER_V1 = struct.Struct("<IIII16s")
 VK_CACHE_PVR_HEADER_SIZE = 36
 IMG_VENDOR_ID = 0x1010
+
+# Fail-closed bounds for compare-arch manifest inputs (adversarial hardening).
+_MAX_PROBE_PAYLOAD_BYTES = 64 * 1024 * 1024
+_MAX_WORDS_PER_PROBE = _MAX_PROBE_PAYLOAD_BYTES // 4
+# difflib.SequenceMatcher degrades super-quadratically on large word sequences;
+# when the inner-region product exceeds this, fall back to linear index alignment.
+_SEQMATCH_MAX_PRODUCT = 1_000_000
+
 # Observed Volcanic USC END terminator pattern across 1,036/1,044 unique rgx.sh.71.2.2448.1212 primary shaders
 VOLCANIC_USC_END_MASK = 0xFFFFF0FF
 VOLCANIC_USC_END_VAL = 0x8000001C
@@ -316,6 +324,45 @@ def diff_twin_bytes(buf_a: bytes, buf_b: bytes) -> Dict[str, Any]:
                         hamming_weight=bin(xm).count("1"),
                     )
                 )
+    elif len(words_a) * len(words_b) > _SEQMATCH_MAX_PRODUCT:
+        # Linear index-aligned fallback: difflib.SequenceMatcher is super-quadratic
+        # on adversarial large word sequences. Pair the overlapping inner prefix
+        # word-for-word and report the scaled tails as bulk del/ins.
+        paired = min(len(words_a), len(words_b))
+        for k in range(paired):
+            wa = words_a[k]
+            wb = words_b[k]
+            if wa != wb:
+                xm = wa ^ wb
+                union_mask |= xm
+                word_diffs.append(
+                    WordBitDiff(
+                        word_index=prefix_words + k,
+                        byte_offset_a=(prefix_words + k) * 4,
+                        byte_offset_b=(prefix_words + k) * 4,
+                        val_a=wa,
+                        val_b=wb,
+                        xor_mask=xm,
+                        bit_ranges=bit_ranges_from_mask(xm),
+                        hamming_weight=bin(xm).count("1"),
+                    )
+                )
+        if len(words_a) > paired:
+            deletions.append(
+                {
+                    "byte_offset_a": (prefix_words + paired) * 4,
+                    "word_count": len(words_a) - paired,
+                    "words_hex": [f"0x{w:08x}" for w in words_a[paired:]],
+                }
+            )
+        if len(words_b) > paired:
+            insertions.append(
+                {
+                    "byte_offset_b": (prefix_words + paired) * 4,
+                    "word_count": len(words_b) - paired,
+                    "words_hex": [f"0x{w:08x}" for w in words_b[paired:]],
+                }
+            )
     else:
         sm = difflib.SequenceMatcher(None, words_a, words_b, autojunk=False)
         for tag, i1, i2, j1, j2 in sm.get_opcodes():
@@ -658,12 +705,16 @@ def _probe_payload_bytes(entry: Dict[str, Any], manifest_dir: Path) -> bytes:
     for key in ("usc_hex", "code_hex", "bytes_hex", "hex", "data_hex"):
         v = entry.get(key)
         if isinstance(v, str) and v.strip():
+            if len(v) > _MAX_PROBE_PAYLOAD_BYTES * 2:
+                raise ValueError(f"hex payload in field {key!r} exceeds {_MAX_PROBE_PAYLOAD_BYTES} bytes (fail-closed)")
             try:
                 return _hex_to_bytes(v)
             except ValueError as e:
                 raise ValueError(f"malformed hex in field {key!r}: {e}") from e
     words = entry.get("words")
     if isinstance(words, list) and words:
+        if len(words) > _MAX_WORDS_PER_PROBE:
+            raise ValueError(f"words array exceeds {_MAX_WORDS_PER_PROBE} words (fail-closed)")
         try:
             packed = b"".join(struct.pack("<I", int(w) & 0xFFFFFFFF) for w in words)
             return packed
@@ -671,6 +722,8 @@ def _probe_payload_bytes(entry: Dict[str, Any], manifest_dir: Path) -> bytes:
             raise ValueError(f"malformed words array: {e}") from e
     wh = entry.get("words_hex")
     if isinstance(wh, list) and wh:
+        if len(wh) > _MAX_WORDS_PER_PROBE:
+            raise ValueError(f"words_hex array exceeds {_MAX_WORDS_PER_PROBE} words (fail-closed)")
         try:
             vals = []
             for w in wh:
@@ -690,9 +743,17 @@ def _probe_payload_bytes(entry: Dict[str, Any], manifest_dir: Path) -> bytes:
             p = Path(v.strip())
             if not p.is_absolute():
                 p = manifest_dir / p
+            # Fail-closed containment: file references must resolve inside the
+            # manifest's own directory (no ../ or absolute-path escapes).
+            base = manifest_dir.resolve()
+            target = p.resolve()
+            if not target.is_relative_to(base):
+                raise ValueError(f"file reference {v.strip()!r} in field {key!r} escapes manifest directory (fail-closed)")
+            if target.stat().st_size > _MAX_PROBE_PAYLOAD_BYTES:
+                raise ValueError(f"referenced file {v.strip()!r} exceeds {_MAX_PROBE_PAYLOAD_BYTES} bytes (fail-closed)")
             # Stripped Vulkan header variants: if file is a full cache/binary blob,
             # peel the header so framing compares payload USC bytes directly.
-            raw = p.read_bytes()
+            raw = target.read_bytes()
             hdr = parse_pipeline_blob_header(raw)
             if hdr.format_kind in ("vk_pipeline_cache", "vk_pipeline_binary"):
                 return raw[hdr.payload_offset :]
@@ -885,6 +946,21 @@ def compare_arch_manifests(manifest_a: Path, manifest_b: Path) -> Dict[str, Any]
     return report
 
 
+def _plain(value: Any) -> str:
+    """Flatten arbitrary manifest-controlled text for single-line plain reports."""
+    return str(value).replace("\r", " ").replace("\n", " ")
+
+
+def _md_cell(value: Any) -> str:
+    """Escape table/markdown-unsafe characters in cells and inline code."""
+    return (
+        _plain(value)
+        .replace("\\", "\\\\")
+        .replace("|", "\\|")
+        .replace("`", "'")
+    )
+
+
 def compare_report_to_text(report: Dict[str, Any]) -> str:
     """Render a compare-arch report as human-readable plain text."""
     a = report.get("arch_a", {})
@@ -894,16 +970,16 @@ def compare_report_to_text(report: Dict[str, Any]) -> str:
     lines: List[str] = []
     lines.append("Volcanic CXTP vs DXT Bit-Diff Report")
     lines.append("=" * 40)
-    lines.append(f"Arch A: {a.get('label') or 'A'} ({a.get('manifest')}) - {a.get('probe_count')} probes, {a.get('total_bytes')} bytes")
-    lines.append(f"Arch B: {b.get('label') or 'B'} ({b.get('manifest')}) - {b.get('probe_count')} probes, {b.get('total_bytes')} bytes")
+    lines.append(f"Arch A: {_plain(a.get('label') or 'A')} ({_plain(a.get('manifest'))}) - {a.get('probe_count')} probes, {a.get('total_bytes')} bytes")
+    lines.append(f"Arch B: {_plain(b.get('label') or 'B')} ({_plain(b.get('manifest'))}) - {b.get('probe_count')} probes, {b.get('total_bytes')} bytes")
     lines.append("")
     lines.append("Pairing")
     lines.append("-------")
     lines.append(f"Matched probes: {pairing.get('matched_count', 0)}")
     if pairing.get("matched"):
-        lines.append("  matched: " + ", ".join(pairing["matched"]))
-    lines.append(f"Only in A: {pairing.get('only_in_a_count', 0)}" + (": " + ", ".join(pairing["only_in_a"]) if pairing.get("only_in_a") else ""))
-    lines.append(f"Only in B: {pairing.get('only_in_b_count', 0)}" + (": " + ", ".join(pairing["only_in_b"]) if pairing.get("only_in_b") else ""))
+        lines.append("  matched: " + ", ".join(_plain(x) for x in pairing["matched"]))
+    lines.append(f"Only in A: {pairing.get('only_in_a_count', 0)}" + (": " + ", ".join(_plain(x) for x in pairing["only_in_a"]) if pairing.get("only_in_a") else ""))
+    lines.append(f"Only in B: {pairing.get('only_in_b_count', 0)}" + (": " + ", ".join(_plain(x) for x in pairing["only_in_b"]) if pairing.get("only_in_b") else ""))
     lines.append("")
     lines.append("Aggregate summary")
     lines.append("-----------------")
@@ -921,7 +997,7 @@ def compare_report_to_text(report: Dict[str, Any]) -> str:
     shifts = agg.get("opcode_cluster_shifts", {})
     if shifts:
         for fam, v in sorted(shifts.items()):
-            lines.append(f"  {fam}: {v['count_a']} -> {v['count_b']} (delta {v['delta']:+d})")
+            lines.append(f"  {_plain(fam)}: {v['count_a']} -> {v['count_b']} (delta {v['delta']:+d})")
     else:
         lines.append("  (no matched probes)")
     lines.append("")
@@ -932,7 +1008,7 @@ def compare_report_to_text(report: Dict[str, Any]) -> str:
         lines.append("  (empty - no matched probes)")
     for p in per:
         status = "IDENTICAL" if p["identical"] else "DIFFERS"
-        lines.append(f"  {p['probe']}: status={status} size {p['size_a_bytes']}->{p['size_b_bytes']} bytes "
+        lines.append(f"  {_plain(p['probe'])}: status={status} size {p['size_a_bytes']}->{p['size_b_bytes']} bytes "
                      f"(delta {p['len_delta_bytes']:+d}) insts {p['instruction_count_a']}->{p['instruction_count_b']} "
                      f"(delta {p['instruction_delta']:+d})")
         if not p["identical"]:
@@ -952,14 +1028,14 @@ def compare_report_to_markdown(report: Dict[str, Any]) -> str:
     lines: List[str] = []
     lines.append("# Volcanic CXTP vs DXT Bit-Diff Report")
     lines.append("")
-    lines.append(f"- **Arch A:** {a.get('label') or 'A'} (`{a.get('manifest')}`) — {a.get('probe_count')} probes, {a.get('total_bytes')} bytes")
-    lines.append(f"- **Arch B:** {b.get('label') or 'B'} (`{b.get('manifest')}`) — {b.get('probe_count')} probes, {b.get('total_bytes')} bytes")
+    lines.append(f"- **Arch A:** {_md_cell(a.get('label') or 'A')} (`{_md_cell(a.get('manifest'))}`) — {a.get('probe_count')} probes, {a.get('total_bytes')} bytes")
+    lines.append(f"- **Arch B:** {_md_cell(b.get('label') or 'B')} (`{_md_cell(b.get('manifest'))}`) — {b.get('probe_count')} probes, {b.get('total_bytes')} bytes")
     lines.append("")
     lines.append("## Pairing")
     lines.append("")
     lines.append(f"- Matched probes: **{pairing.get('matched_count', 0)}**")
-    lines.append(f"- Only in A: **{pairing.get('only_in_a_count', 0)}**" + (": " + ", ".join(f"`{x}`" for x in pairing["only_in_a"]) if pairing.get("only_in_a") else ""))
-    lines.append(f"- Only in B: **{pairing.get('only_in_b_count', 0)}**" + (": " + ", ".join(f"`{x}`" for x in pairing["only_in_b"]) if pairing.get("only_in_b") else ""))
+    lines.append(f"- Only in A: **{pairing.get('only_in_a_count', 0)}**" + (": " + ", ".join(f"`{_md_cell(x)}`" for x in pairing["only_in_a"]) if pairing.get("only_in_a") else ""))
+    lines.append(f"- Only in B: **{pairing.get('only_in_b_count', 0)}**" + (": " + ", ".join(f"`{_md_cell(x)}`" for x in pairing["only_in_b"]) if pairing.get("only_in_b") else ""))
     lines.append("")
     lines.append("## Aggregate summary")
     lines.append("")
@@ -979,7 +1055,7 @@ def compare_report_to_markdown(report: Dict[str, Any]) -> str:
         lines.append("| Family | A | B | Delta |")
         lines.append("| --- | ---: | ---: | ---: |")
         for fam, v in sorted(shifts.items()):
-            lines.append(f"| `{fam}` | {v['count_a']} | {v['count_b']} | {v['delta']:+d} |")
+            lines.append(f"| `{_md_cell(fam)}` | {v['count_a']} | {v['count_b']} | {v['delta']:+d} |")
     else:
         lines.append("(no matched probes)")
     lines.append("")
@@ -996,7 +1072,7 @@ def compare_report_to_markdown(report: Dict[str, Any]) -> str:
             d = p["diff"]
             iw = sum(int(x.get("word_count", 0)) for x in d.get("insertions", []))
             dw = sum(int(x.get("word_count", 0)) for x in d.get("deletions", []))
-            lines.append(f"| `{p['probe']}` | {status} | {p['size_a_bytes']}→{p['size_b_bytes']} ({p['len_delta_bytes']:+d}) | "
+            lines.append(f"| `{_md_cell(p['probe'])}` | {status} | {p['size_a_bytes']}→{p['size_b_bytes']} ({p['len_delta_bytes']:+d}) | "
                          f"{p['instruction_count_a']}→{p['instruction_count_b']} ({p['instruction_delta']:+d}) | "
                          f"{d.get('diff_word_count', 0)} | {iw}/{dw} |")
     return "\n".join(lines) + "\n"
