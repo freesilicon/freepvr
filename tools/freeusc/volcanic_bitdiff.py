@@ -96,6 +96,8 @@ class WordBitDiff:
 
 def bit_ranges_from_mask(mask: int, width: int = 32) -> List[str]:
     """Convert a bitmask into MSB-first contiguous `[hi:lo]` bitfield strings."""
+    if width < 0 or width > 4096:
+        raise ValueError(f"bitfield width {width} out of supported range [0, 4096]")
     ranges: List[str] = []
     bit = 0
     while bit < width:

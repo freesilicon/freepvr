@@ -648,6 +648,87 @@ PROBES: List[ProbeSpec] = [
             + "}\n"
         ),
     ),
+    ProbeSpec(
+        name="30_subgroup_shuffle_alt_128",
+        group="subgroup",
+        twin_base="29_subgroup_shuffle_128",
+        delta_desc="subgroupShuffle(u32, lane ^ 2u) (1-op lane-mask twin of 29_subgroup_shuffle_128)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=True,
+        glsl=(
+            "#version 460\n"
+            "// SPDX-License-Identifier: Apache-2.0\n"
+            "#extension GL_KHR_shader_subgroup_shuffle : require\n"
+            "layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;\n"
+            + SSBO_U32_DECL
+            + "void main() {\n"
+            + "    uint idx = gl_GlobalInvocationID.x;\n"
+            + "    buf.out_v[idx] = subgroupShuffle(buf.in_a[idx], gl_SubgroupInvocationID ^ 2u);\n"
+            + "}\n"
+        ),
+    ),
+    ProbeSpec(
+        name="31_subgroup_shuffle_xor_128",
+        group="subgroup",
+        twin_base="29_subgroup_shuffle_128",
+        delta_desc="subgroupShuffleXor(u32, 1u) shuffle-XOR twin of 29_subgroup_shuffle_128",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=True,
+        glsl=(
+            "#version 460\n"
+            "// SPDX-License-Identifier: Apache-2.0\n"
+            "#extension GL_KHR_shader_subgroup_shuffle : require\n"
+            "layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;\n"
+            + SSBO_U32_DECL
+            + "void main() {\n"
+            + "    uint idx = gl_GlobalInvocationID.x;\n"
+            + "    buf.out_v[idx] = subgroupShuffleXor(buf.in_a[idx], 1u);\n"
+            + "}\n"
+        ),
+    ),
+    ProbeSpec(
+        name="32_subgroup_ballot_alt_128",
+        group="subgroup",
+        twin_base="27_subgroup_ballot_128",
+        delta_desc="subgroupBallot() on in_b predicate -> uvec4 (1-op ballot twin of 27_subgroup_ballot_128)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=True,
+        glsl=(
+            "#version 460\n"
+            "// SPDX-License-Identifier: Apache-2.0\n"
+            "#extension GL_KHR_shader_subgroup_ballot : require\n"
+            "layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;\n"
+            + SSBO_U32_DECL
+            + "void main() {\n"
+            + "    uint idx = gl_GlobalInvocationID.x;\n"
+            + "    uvec4 m = subgroupBallot((buf.in_b[idx] & 1u) != 0u);\n"
+            + "    buf.out_v[idx] = (m.x ^ m.y) ^ (m.z ^ m.w);\n"
+            + "}\n"
+        ),
+    ),
+    ProbeSpec(
+        name="33_subgroup_add_alt_128",
+        group="subgroup",
+        twin_base="28_subgroup_add_128",
+        delta_desc="subgroupAdd(u32) on in_b operand (1-op operand twin of 28_subgroup_add_128)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=True,
+        glsl=(
+            "#version 460\n"
+            "// SPDX-License-Identifier: Apache-2.0\n"
+            "#extension GL_KHR_shader_subgroup_arithmetic : require\n"
+            "layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;\n"
+            + SSBO_U32_DECL
+            + "void main() {\n"
+            + "    uint idx = gl_GlobalInvocationID.x;\n"
+            + "    buf.out_v[idx] = subgroupAdd(buf.in_b[idx]);\n"
+            + "}\n"
+        ),
+    ),
 ]
 
 
@@ -672,12 +753,12 @@ def main() -> int:
     ap.add_argument("--target-env", default="vulkan1.2", help="Target Vulkan env for glslangValidator & spirv-val")
     ap.add_argument("--keep-disasm", action="store_true", help="Also emit .spvasm via spirv-dis")
     ap.add_argument("--emit-glsl-only", action="store_true", help="Write .comp sources without invoking glslangValidator/spirv-val")
-    ap.add_argument("--self-test", action="store_true", help="Verify all 33 probe specs and parity with probes/spirv/*.comp offline")
+    ap.add_argument("--self-test", action="store_true", help="Verify all 37 probe specs and parity with probes/spirv/*.comp offline")
     args = ap.parse_args()
 
     if args.self_test:
         names = [p.name for p in PROBES]
-        assert len(names) == 33, f"Expected 33 probes, got {len(names)}"
+        assert len(names) == 37, f"Expected 37 probes, got {len(names)}"
         assert len(set(names)) == len(names), "Duplicate probe names"
         name_set = set(names)
         for p in PROBES:
@@ -686,8 +767,8 @@ def main() -> int:
             assert "local_size_x = 128" in p.glsl, f"Missing 128-wide workgroup in {p.name}"
             assert p.glsl.startswith("#version 460\n// SPDX-License-Identifier: Apache-2.0\n"), p.name
             comp_file = args.out_dir / f"{p.name}.comp"
-            if comp_file.exists():
-                assert comp_file.read_text() == p.glsl, f"GLSL drift in {comp_file}"
+            assert comp_file.exists(), f"Missing {comp_file} (self-test requires the full .comp corpus)"
+            assert comp_file.read_text() == p.glsl, f"GLSL drift in {comp_file}"
         print(f"[self-test] PASS: {len(PROBES)} paired-twin GLSL probes verified (128-wide, twin graph valid, repo parity OK)")
         return 0
 

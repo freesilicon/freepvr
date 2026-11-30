@@ -1,6 +1,6 @@
 # FreePVR / FreeUSC — On-Device Vulkan Capture Manifest
 
-Runbook and 1-command capture instructions to collect real PowerVR Volcanic compiled shader blobs from Pixel 10 (`DXT-48-1536`, `BVNC 71.2.2448.1212`) and Pixel 11 (`CXTP-48-1536 MC1`) silicon using our 33-probe 1-op paired-twin SPIR-V corpus (`probes/spirv/`).
+Runbook and 1-command capture instructions to collect real PowerVR Volcanic compiled shader blobs from Pixel 10 (`DXT-48-1536`, `BVNC 71.2.2448.1212`) and Pixel 11 (`CXTP-48-1536 MC1`) silicon using our 37-probe 1-op paired-twin SPIR-V corpus (`probes/spirv/`).
 
 > **Clean-Room Notice:** Keep all compiled `.spv` files and pulled device `.bin` captures strictly inside gitignored `local-captures/`. Host differential analysis runs offline via `tools/freeusc/volcanic_bitdiff.py`.
 
@@ -20,7 +20,7 @@ Inspection of Pixel 10 stock `vulkan.powervr.so` (`DDK 25.3@6908880`) establishe
 
 ## 2. Regenerate `.spv` Binaries & Build the ARM64 Sweeper (Host-Side, No Device Required)
 
-### Step A — Compile & Validate All 33 SPIR-V Probes Locally
+### Step A — Compile & Validate All 37 SPIR-V Probes Locally
 
 ```bash
 # Requires glslangValidator + spirv-val (Vulkan SDK or glslang-tools + spirv-tools)
@@ -70,8 +70,8 @@ adb -s "$SERIAL" shell "rm -rf /data/local/tmp/freepvr_probes"
 | Artifact Pattern | Count | Description |
 | --- | --- | --- |
 | `capture_manifest.json` | 1 | Device metadata (`deviceName`, `vendorID=0x1010`, `deviceID`, `subgroupSize=128`, `pipelineCacheUUID`, enabled extensions) + per-probe status & sizes |
-| `<probe>.pipeline_cache.bin` | 33 | Isolated single-pipeline `vkGetPipelineCacheData` blob per SPIR-V twin |
-| `<probe>.pipeline_binary_0.bin` | 33 | Direct `VK_KHR_pipeline_binary` (`vkGetPipelineBinaryDataKHR`) serialized shader binary per twin |
+| `<probe>.pipeline_cache.bin` | 37 | Isolated single-pipeline `vkGetPipelineCacheData` blob per SPIR-V twin |
+| `<probe>.pipeline_binary_0.bin` | 37 | Direct `VK_KHR_pipeline_binary` (`vkGetPipelineBinaryDataKHR`) serialized shader binary per twin |
 | `<probe>.exec_*.{txt,bin}` | 0 (Pixel 10) / N (if enabled) | Internal representations if `VK_KHR_pipeline_executable_properties` is supported |
 
 > **Privacy & Clean-Room Guardrail:** Keep all pulled `.bin` captures strictly inside gitignored `local-captures/captures/<TAG>/`. Never commit captured driver binaries or device serial numbers.
@@ -83,7 +83,7 @@ adb -s "$SERIAL" shell "rm -rf /data/local/tmp/freepvr_probes"
 Once the capture directory is pulled, run the offline FreeUSC bit-diff & opcode-cluster sweep:
 
 ```bash
-# Diff VK_KHR_pipeline_binary blobs across all 33 paired twins:
+# Diff VK_KHR_pipeline_binary blobs across all 37 paired twins:
 python3 tools/freeusc/volcanic_bitdiff.py diff-dir \
   local-captures/captures/<TAG> \
   --manifest probes/spirv/corpus_manifest.json \
@@ -105,9 +105,9 @@ python3 tools/freeusc/volcanic_bitdiff.py diff \
 
 ---
 
-## 5. Paired-Twin Corpus Inventory (`probes/spirv/`, 33 Probes)
+## 5. Paired-Twin Corpus Inventory (`probes/spirv/`, 37 Probes)
 
-All 33 probes compile from GLSL 4.60 (`local_size_x = 128`) to SPIR-V 1.5 (`--target-env vulkan1.2`) and pass `spirv-val --target-env vulkan1.2`.
+All 37 probes compile from GLSL 4.60 (`local_size_x = 128`) to SPIR-V 1.5 (`--target-env vulkan1.2`) and pass `spirv-val --target-env vulkan1.2`.
 
 | Group | Probes | Isolated Hardware Dimension |
 | --- | --- | --- |
@@ -120,8 +120,8 @@ All 33 probes compile from GLSL 4.60 (`local_size_x = 128`) to SPIR-V 1.5 (`--ta
 | `sync` | `21_barrier_shared` | Workgroup shared memory addressing + control/memory `barrier()` |
 | `atomics` | `22_atomic_add_ssbo`, `23_atomic_max_ssbo` | Backend atomic operation selector (`ADD` vs `MAX`) |
 | `bda` | `24_bda_load_store_u32`, `25_bda_load_store_u64` | 40-bit global `PhysicalStorageBuffer` (`GL_EXT_buffer_reference`) `LD`/`ST` width (`u32` vs `u64`) |
-| `subgroup` | `26_subgroup_id_128`, `27_subgroup_ballot_128`, `28_subgroup_add_128`, `29_subgroup_shuffle_128` | Volcanic 128-wide subgroup lane ID SR, 128-bit ballot, reduction, and shuffle |
+| `subgroup` | `26_subgroup_id_128`, `27_subgroup_ballot_128`, `28_subgroup_add_128`, `29_subgroup_shuffle_128`, `30_subgroup_shuffle_alt_128`, `31_subgroup_shuffle_xor_128`, `32_subgroup_ballot_alt_128`, `33_subgroup_add_alt_128` | Volcanic 128-wide subgroup lane ID SR, 128-bit ballot, reduction, shuffle, and shuffle-XOR |
 
 ### Dual-Silicon Comparison (`DXT-48-1536` vs `CXTP-48-1536 MC1`)
 
-Running the exact same 33 `.spv` binaries on Pixel 10 (`DXT-48-1536`) and Pixel 11 (`CXTP-48-1536 MC1`) and diffing `<p10>/<probe>.pipeline_binary_0.bin` against `<p11>/<probe>.pipeline_binary_0.bin` immediately proves whether `CXTP` introduces any USC ISA encoding deltas, register-bank shifts, or subgroup-lowering changes relative to `DXT`.
+Running the exact same 37 `.spv` binaries on Pixel 10 (`DXT-48-1536`) and Pixel 11 (`CXTP-48-1536 MC1`) and diffing `<p10>/<probe>.pipeline_binary_0.bin` against `<p11>/<probe>.pipeline_binary_0.bin` immediately proves whether `CXTP` introduces any USC ISA encoding deltas, register-bank shifts, or subgroup-lowering changes relative to `DXT`.
