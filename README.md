@@ -4,9 +4,18 @@
 [![Target: Volcanic DXT-48-1536 & CXTP-48-1536](https://img.shields.io/badge/silicon-DXT--48--1536%20%7C%20CXTP--48--1536-38BDF8?style=flat-square)](spec/freeusc/VOLCANIC-USC-ISA-MAP.md)
 [![CI: Offline Tests & Clean-Room Audit](https://img.shields.io/badge/CI-Tests%20%26%20Clean--Room%20Audit-3ECF8E?style=flat-square)](.github/workflows/ci.yml)
 
-**Clean-room PowerVR Volcanic GPU ISA specifications, command-stream decoders, and differential SPIR-V probe tooling for Google Pixel 10 (`DXT-48-1536`, `BVNC 71.2.2448.1212`) and Pixel 11 (`CXTP-48-1536 MC1`).**
+**Clean-room PowerVR Volcanic GPU ISA specifications (`FreeUSC`), command-stream specs (`FreeCS`), offline shader/packet validators (`freepvr-twin`), and differential SPIR-V probe tooling for Google Pixel 10 (`DXT-48-1536`, `BVNC 71.2.2448.1212`) and Pixel 11 (`CXTP-48-1536 MC1`).**
 
-FreePVR documents the hardware interfaces required to bring up open-source Vulkan and Linux DRM drivers on Imagination PowerVR Volcanic silicon—feeding upstream **Mesa (`pvr` / `pco` / `csbgen`)** and **Linux (`drm/imagination`)** with strictly clean-room specifications and reproducible offline verification tools.
+FreePVR supplies the clean-room hardware specifications and offline validators powering [`freesilicon/mesa`](https://github.com/freesilicon/mesa) and [`freesilicon/linux-omamobile`](https://github.com/freesilicon/linux-omamobile), while staying clean and ready for upstream **Mesa (`pvr` / `pco` / `csbgen`)** and **Linux (`drm/imagination`)**.
+
+---
+
+## Shipped Silicon Milestones
+
+| Silicon | Verified Clean-Room Outcome | Downstream Consumer |
+| --- | --- | --- |
+| **Pixel 10 (`DXT-48-1536`, Tensor G5)** | Clean-room Volcanic Vulkan compute (`FP16`, paired `F16X2` MMA, wait-fence scoreboard, matvec) delivers **zero-env `151.22 t/s` prefill / `15.12 t/s` decode** (`0/0` faults) on `llama.cpp` — **beating Google stock Android 17 `DDX 25.3` (`14.89 t/s`)** — alongside GPU-accelerated `Hyprland`/Zink bring-up and 3-bus memory-fabric OPP (`3.66x` decode lift). | [`freesilicon/mesa`](https://github.com/freesilicon/mesa) (`#1`, `#2`), [`freesilicon/linux-omamobile`](https://github.com/freesilicon/linux-omamobile) (`#1`, `#2`, `#3`) |
+| **Pixel 11 (`CXTP-48-1536 MC1`, Tensor G6)** | Non-root stock hardware calibration measured **`50.66 GB/s`** memory bandwidth (`74.5%` peak), **`3,197 GFLOPs` FP16** (`4.6x` faster than `INT8`), and `1,286 MHz` OPP; `freepvr-twin` now ships `DXT`/`CXTP` architecture profiles, static scoreboard audits, and OPP/precision analysis (`#18`). | [`freepvr-twin/`](freepvr-twin/), [`freesilicon/freesched`](https://github.com/freesilicon/freesched) |
 
 ---
 
@@ -14,18 +23,18 @@ FreePVR documents the hardware interfaces required to bring up open-source Vulka
 
 Modern Pixel Tensor SoCs pair Google's custom CPU/TPU blocks with **Imagination PowerVR Volcanic** GPUs (`DXT-48-1536` on Tensor G5 / Pixel 10, `CXTP-48-1536 MC1` on Tensor G6 / Pixel 11). While upstream Linux (`drm/imagination`) and Mesa (`pvr` + `pco`) already support earlier PowerVR **Rogue** GPUs, Volcanic introduces major breaking hardware changes:
 
-- **Completely new shader machine code (`FreeUSC`)**: Replaces Rogue's byte-aligned 3-phase instruction groups with variable-length 1–4 × 32-bit little-endian words framed by bit 31 (`EOI`), 17 opcode families, 16 canonical register banks, re-indexed special registers/constants, inline data fences, and **128-wide SIMD subgroups**.
+- **Completely new shader machine code (`FreeUSC`)**: Replaces Rogue's byte-aligned 3-phase instruction groups with variable-length 1–4 x 32-bit little-endian words framed by bit 31 (`EOI`), 17 opcode families, 16 canonical register banks, re-indexed special registers/constants, inline data fences, and **128-wide SIMD subgroups**.
 - **Completely new geometry command stream & state descriptors (`FreeCS`)**: Replaces Rogue's 32-bit `VDMCTRL` stream with a two-level **64-bit QWORD Draw Call Engine (DCE)**, an indirect 16-byte Pixel Shader Descriptor Table, 32K (15-bit) texture/surface coordinates, raw byte-addressed 48-bit virtual addresses in `PBESTATE`/`TEXSTATE`, multi-word ZLS v2, and a new 6-step `RGX_CR_SOFT_RESET` sequence.
 
-FreePVR packages these two clean-room tracks plus a 33-shader differential SPIR-V probe bench into one standalone, zero-blob repository:
+FreePVR packages these specifications, offline validators, and the 33-shader differential SPIR-V probe bench into one standalone, zero-blob repository:
 
-| Component | Path | Scope | Upstream Consumer |
+| Component | Path | Scope | Consumer |
 | --- | --- | --- | --- |
-| **`FreeUSC` Specs** | [`spec/freeusc/`](spec/freeusc/VOLCANIC-USC-ISA-MAP.md) | 17-family Volcanic USC word framing, 16 canonical banks, `SR 0..60`, `SC 0..127`, `CTRL`/`COND`, full ALU/Bitwise/DMA/SMP/ITR/EMI/PSB opcodes, 40/64-bit BDA, 128-wide subgroups, active BRNs | Mesa `src/imagination/pco/` |
-| **`FreeCS` Specs** | [`spec/freecs/`](spec/freecs/VDM-PPP-CLEANROOM-SPEC.md) | 64-bit QWORD DCE (`vdm`), Volcanic `PPP_STATE` + 16B Pixel Shader Table, `RGX_CR_SOFT_RESET`, `S7_TOP` ISP/ZLS v2, `PBESTATE`, `TEXSTATE`, `CDM`/`PDS` deltas | Mesa `src/imagination/csbgen/volcanic/`, `pvr/`, Linux `drm/imagination` |
+| **`FreeUSC` Specs** | [`spec/freeusc/`](spec/freeusc/VOLCANIC-USC-ISA-MAP.md) | 17-family Volcanic USC word framing, 16 canonical banks, `SR 0..60`, `SC 0..127`, `CTRL`/`COND`, full ALU/Bitwise/DMA/SMP/ITR/EMI/PSB opcodes, 40/64-bit BDA, 128-wide subgroups, active BRNs | `freesilicon/mesa` & upstream `src/imagination/pco/` |
+| **`FreeCS` Specs** | [`spec/freecs/`](spec/freecs/VDM-PPP-CLEANROOM-SPEC.md) | 64-bit QWORD DCE (`vdm`), Volcanic `PPP_STATE` + 16B Pixel Shader Table, `RGX_CR_SOFT_RESET`, `S7_TOP` ISP/ZLS v2, `PBESTATE`, `TEXSTATE`, `CDM`/`PDS` deltas | `freesilicon/mesa` `csbgen/volcanic/`, `pvr/`, Linux `drm/imagination` |
+| **Offline Validators (`freepvr-twin`)** | [`freepvr-twin/`](freepvr-twin/) | Volcanic CSB/FW-ABI validator, MMUv4 & CDM stack-state checks, 128-lane USC simulator, `DXT`/`CXTP` architecture profiles, static scoreboard audit & OPP/precision analyzer | Offline compiler & driver CI |
 | **`FreeUSC` Tools** | [`tools/freeusc/`](tools/freeusc/volcanic_bitdiff.py) | Offline Volcanic USC instruction framer, Vulkan pipeline-cache / `VK_KHR_pipeline_binary` bit-diff & opcode clusterer, `rgx.sh` container parser, 33-probe SPIR-V generator | Offline host verification & compiler bring-up |
 | **`FreeCS` Tools** | [`tools/freecs/`](tools/freecs/freecs_packet_validator.py) | Offline packer/decoder and proof-vector validator for DCE, `TA_STATE_HEADER`, `PBESTATE`, `TEXSTATE`, and `RGX_CR_SOFT_RESET` | `csbgen` XML cross-check |
-| **Digital Twin** | [`freepvr-twin/`](freepvr-twin/README.md) | Offline Volcanic CSB/FW-ABI validator (`freecs-validate`), 128-lane USC compute shader simulator (`freeusc-sim`), and `REWARD-SCHEMA.json` (`freesilicon.twin.v1`) | Offline kernel verification & RL reward oracle |
 | **Differential Probes** | [`probes/`](probes/CAPTURE-MANIFEST.md) | 33 clean-room GLSL 4.60 1-op paired-twin compute shaders (`local_size_x = 128`), standalone C11 Vulkan capture sweeper, on-device capture manifest | Pixel 10 (`DXT`) vs. Pixel 11 (`CXTP`) silicon validation |
 
 ---
@@ -38,7 +47,7 @@ Every validator, parser, packet check, and clean-room audit runs offline on any 
 # 1. Run the clean-room boundary & SPDX audit (must pass with 0 violations)
 ./scripts/clean-room-audit.sh
 
-# 2. Run the full offline unit test suite (FreeUSC + FreeCS + probe corpus parity)
+# 2. Run the full offline unit test suite (FreeUSC + FreeCS + freepvr-twin + probe parity)
 python3 -m unittest discover -s tests -v
 
 # 3. Run individual CLI self-tests
@@ -68,11 +77,11 @@ See [`probes/CAPTURE-MANIFEST.md`](probes/CAPTURE-MANIFEST.md) for the Android N
 
 ---
 
-## Upstream Mesa & Linux `drm/imagination` Handoff Highlights
+## Mesa & Linux `drm/imagination` Handoff Highlights
 
 All 13 hardware interface gaps needed for Volcanic Phase 4 bring-up are closed in the clean-room specifications with explicit provenance tags (`[V-GPL]`, `[V-BIN]`, `[V-ROUNDTRIP]`, `[OPEN]`):
 
-1. **Critical Upstream `csbgen/volcanic/` Silicon Fixes Identified**:
+1. **Critical `csbgen/volcanic/` Silicon Fixes Identified**:
    - `pbestate.xml`: `STATE_WORD0` is a raw byte address (`shift="0"`, NOT `shift="2"`); full `STATE_WORD0..2` + 64-bit `REG_WORD0..2` specified in [`VDM-PPP-CLEANROOM-SPEC.md`](spec/freecs/VDM-PPP-CLEANROOM-SPEC.md).
    - `texstate.xml` & `pco/usclib/tex.cl`: `DXT-48-1536` widens `IMAGE_WORD0` to 15-bit 32K dimensions (`width=[41:27]`, `height=[56:42]`), uses raw byte VA in `IMAGE_WORD1`, adds `IMAGE_WORD2[7:6]` = `smpcnt` (`1u << ((word2_lo >> 6u) & 3u)`), plus `IMAGE_WORD3` and `SAMPLER_WORD1`.
    - `cdm.xml`: 5 `DXT-48-1536` deltas (`KERNEL0.block_type=3`, 8-bit `usc_unified_size[19:12]`, `KERNEL1[1]`, `KERNEL8` common-store/event fields); `pds.xml` verified 100% clean.
@@ -88,9 +97,11 @@ All 13 hardware interface gaps needed for Volcanic Phase 4 bring-up are closed i
 
 ```text
 .
+├── CONTRIBUTING.md                          # Clean-room rules & contributor workflow
 ├── LICENSE                                  # Apache-2.0
 ├── README.md
 ├── .github/workflows/ci.yml                 # Clean-room audit, offline tests, C11 & SPIR-V validation
+├── freepvr-twin/                            # Offline Volcanic CSB/FW-ABI, MMUv4, 128-lane USC & DXT/CXTP validators
 ├── probes/
 │   ├── CAPTURE-MANIFEST.md                  # On-device VK_KHR_pipeline_binary capture runbook
 │   ├── vk_pipeline_cache_sweeper.c          # Standalone C11 Vulkan 1.2 probe sweeper
@@ -104,8 +115,7 @@ All 13 hardware interface gaps needed for Volcanic Phase 4 bring-up are closed i
 │       ├── VOLCANIC-USC-ISA-MAP.md          # FreeUSC Core: framing, banks, SR/SC, CTRL, COND
 │       ├── VOLCANIC-USC-OPCODES.md          # FreeUSC Ops: ALU, bitwise, DMA/BDA, SMP/ITR/EMI/PSB, subgroups
 │       └── RGX-SH-INVENTORY.md              # Structural inventory of TQ shader container format
-├── tests/
-│   └── test_freepvr_offline.py              # Offline unittest/pytest suite (zero hardware needed)
+├── tests/                                   # Offline unittest/pytest suite (zero hardware needed)
 └── tools/
     ├── freecs/
     │   └── freecs_packet_validator.py       # FreeCS packet/CR bitfield packer & proof-vector validator
