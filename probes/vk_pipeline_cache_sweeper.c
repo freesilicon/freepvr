@@ -26,82 +26,266 @@
  */
 
 #define _POSIX_C_SOURCE 200809L
+#if defined(__APPLE__)
+#define _DARWIN_C_SOURCE
+#endif
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-
-#include <vulkan/vulkan.h>
+#include <unistd.h>
 
 #define MAX_PATH_LEN 1024
 #define MAX_PROBES 512
+#define MAX_PHYS_DEVICES 64
+#define MAX_QUEUE_FAMILIES 64
+#define MAX_DEVICE_EXTS 4096
+#define MAX_CAPTURE_OBJECTS 256
 
-typedef struct {
-    char stem[256];
-    char spv_path[MAX_PATH_LEN];
-} ProbeFile;
-
-static int cmp_probe_file(const void *a, const void *b) {
-    const ProbeFile *pa = (const ProbeFile *)a;
-    const ProbeFile *pb = (const ProbeFile *)b;
-    return strcmp(pa->stem, pb->stem);
-}
-
-static bool has_suffix(const char *s, const char *suffix) {
-    size_t sl = strlen(s);
-    size_t sufl = strlen(suffix);
-    if (sl < sufl) {
+/* A capture name is one directory component. Reject empty, dot, dot-dot, separators, and controls. */
+static bool component_is_confined(const char *name) {
+    if (name == NULL || name[0] == '\0' || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
         return false;
     }
-    return strcmp(s + (sl - sufl), suffix) == 0;
+    for (const unsigned char *p = (const unsigned char *)name; *p != '\0'; ++p) {
+        if (*p == '/' || *p < 0x20 || *p == 0x7f) {
+            return false;
+        }
+    }
+    return true;
 }
 
-static uint8_t *read_entire_file(const char *path, size_t *out_size) {
-    FILE *fp = fopen(path, "rb");
-    if (!fp) {
+static bool format_confined_component(char *dst, size_t dst_len, const char *fmt, ...) {
+    if (dst == NULL || dst_len == 0 || fmt == NULL) {
+        return false;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    int written = vsnprintf(dst, dst_len, fmt, ap);
+    va_end(ap);
+    if (written < 0 || (size_t)written >= dst_len || !component_is_confined(dst)) {
+        dst[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
+static void close_fd(int fd) {
+    if (fd >= 0) {
+        close(fd);
+    }
+}
+
+static void *calloc_bounded(size_t count, size_t elem, size_t max_count) {
+    if (count == 0 || elem == 0 || count > max_count || count > SIZE_MAX / elem) {
         return NULL;
     }
-    if (fseek(fp, 0, SEEK_END) != 0) {
-        fclose(fp);
+    return calloc(count, elem);
+}
+
+static bool write_confined_at(int dirfd, const char *name, const void *data, size_t size) {
+    if (dirfd < 0 || !component_is_confined(name)) {
+        return false;
+    }
+    int fd = openat(dirfd, name, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        return false;
+    }
+    const uint8_t *bytes = (const uint8_t *)data;
+    size_t off = 0;
+    while (off < size) {
+        ssize_t n = write(fd, bytes + off, size - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            close(fd);
+            return false;
+        }
+        if (n == 0) {
+            close(fd);
+            return false;
+        }
+        off += (size_t)n;
+    }
+    return close(fd) == 0;
+}
+
+static uint8_t *read_confined_at(int dirfd, const char *name, size_t *out_size) {
+    if (dirfd < 0 || !component_is_confined(name) || out_size == NULL) {
         return NULL;
     }
-    long sz = ftell(fp);
-    if (sz <= 0 || (sz % 4) != 0) {
-        fclose(fp);
+    int fd = openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
         return NULL;
     }
-    rewind(fp);
-    uint8_t *buf = (uint8_t *)malloc((size_t)sz);
-    if (!buf) {
-        fclose(fp);
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || (st.st_size % 4) != 0) {
+        close(fd);
         return NULL;
     }
-    if (fread(buf, 1, (size_t)sz, fp) != (size_t)sz) {
-        free(buf);
-        fclose(fp);
+    size_t sz = (size_t)st.st_size;
+    uint8_t *buf = (uint8_t *)malloc(sz);
+    if (buf == NULL) {
+        close(fd);
         return NULL;
     }
-    fclose(fp);
-    *out_size = (size_t)sz;
+    size_t off = 0;
+    while (off < sz) {
+        ssize_t n = read(fd, buf + off, sz - off);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            free(buf);
+            close(fd);
+            return NULL;
+        }
+        if (n == 0) {
+            free(buf);
+            close(fd);
+            return NULL;
+        }
+        off += (size_t)n;
+    }
+    close(fd);
+    *out_size = sz;
     return buf;
 }
 
-static bool write_entire_file(const char *path, const void *data, size_t size) {
-    FILE *fp = fopen(path, "wb");
-    if (!fp) {
-        return false;
-    }
-    if (size > 0 && fwrite(data, 1, size, fp) != size) {
-        fclose(fp);
-        return false;
-    }
-    return fclose(fp) == 0;
+#ifdef FREEPVR_SWEEPER_SELFTEST
+
+static int selftest_fail(const char *msg) {
+    fprintf(stderr, "[self-test] FAIL: %s\n", msg);
+    return 1;
 }
+
+int main(void) {
+    if (!component_is_confined("shader.spv") || !component_is_confined("stem")) {
+        return selftest_fail("confined name rejected");
+    }
+    char control[] = {'a', 0x01, '\0'};
+    char del[] = {'a', 0x7f, '\0'};
+    if (component_is_confined(NULL) || component_is_confined("") || component_is_confined(".") ||
+        component_is_confined("..") || component_is_confined("a/b") || component_is_confined("../x") ||
+        component_is_confined(control) || component_is_confined(del)) {
+        return selftest_fail("unconfined name accepted");
+    }
+
+    char tiny[4];
+    if (format_confined_component(tiny, sizeof(tiny), "%s", "toolong")) {
+        return selftest_fail("truncated component accepted");
+    }
+    char formatted[64];
+    if (!format_confined_component(formatted, sizeof(formatted), "%s.pipeline_cache.bin", "stem")) {
+        return selftest_fail("format confined component");
+    }
+    if (format_confined_component(formatted, sizeof(formatted), "%s", "../outside")) {
+        return selftest_fail("parent component accepted");
+    }
+
+    char tmpl[] = "/tmp/freepvrswXXXXXX";
+    if (mkdtemp(tmpl) == NULL) {
+        return selftest_fail("mkdtemp");
+    }
+    char inner[64] = "";
+    char outside[64] = "";
+    int dirfd = -1;
+    int rc = 0;
+    if (snprintf(inner, sizeof(inner), "%s/in", tmpl) < 0 ||
+        snprintf(outside, sizeof(outside), "%s/outside", tmpl) < 0) {
+        rc = selftest_fail("path format");
+        goto done;
+    }
+    if (mkdir(inner, 0700) != 0) {
+        rc = selftest_fail("mkdir inner");
+        goto done;
+    }
+    dirfd = open(inner, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirfd < 0) {
+        rc = selftest_fail("open inner");
+        goto done;
+    }
+
+    static const char payload[] = "abcd";
+    if (!write_confined_at(dirfd, "probe.bin", payload, 4)) {
+        rc = selftest_fail("write probe");
+        goto done;
+    }
+    if (write_confined_at(dirfd, "../outside", payload, 4)) {
+        rc = selftest_fail("escape write succeeded");
+        goto done;
+    }
+    struct stat st;
+    if (stat(outside, &st) == 0) {
+        rc = selftest_fail("escape file created");
+        goto done;
+    }
+    if (!write_confined_at(dirfd, "real.bin", payload, 4)) {
+        rc = selftest_fail("write real");
+        goto done;
+    }
+    if (symlinkat("real.bin", dirfd, "link.bin") != 0) {
+        rc = selftest_fail("symlinkat");
+        goto done;
+    }
+    if (write_confined_at(dirfd, "link.bin", "XXXX", 4)) {
+        rc = selftest_fail("symlink write succeeded");
+        goto done;
+    }
+    size_t got_size = 0;
+    uint8_t *got = read_confined_at(dirfd, "real.bin", &got_size);
+    if (got == NULL || got_size != 4 || memcmp(got, payload, 4) != 0) {
+        free(got);
+        rc = selftest_fail("read real");
+        goto done;
+    }
+    free(got);
+    if (read_confined_at(dirfd, "link.bin", &got_size) != NULL) {
+        rc = selftest_fail("read followed symlink");
+        goto done;
+    }
+    if (calloc_bounded(0, 1, 10) != NULL || calloc_bounded(SIZE_MAX, 2, SIZE_MAX) != NULL ||
+        calloc_bounded(3, sizeof(int), 2) != NULL) {
+        rc = selftest_fail("bounded calloc accepted overflow");
+        goto done;
+    }
+    void *block = calloc_bounded(2, sizeof(int), 8);
+    if (block == NULL) {
+        rc = selftest_fail("bounded calloc");
+        goto done;
+    }
+    free(block);
+    close_fd(-1);
+    printf("PASS\n");
+
+done:
+    if (dirfd >= 0) {
+        unlinkat(dirfd, "probe.bin", 0);
+        unlinkat(dirfd, "real.bin", 0);
+        unlinkat(dirfd, "link.bin", 0);
+        close_fd(dirfd);
+    }
+    rmdir(inner);
+    rmdir(tmpl);
+    return rc;
+}
+
+#else
+
+#include <vulkan/vulkan.h>
+
+typedef struct {
+    char stem[256];
+    char name[256];
+} ProbeFile;
 
 static void json_escape_fputs(FILE *fp, const char *s) {
     fputc('"', fp);
@@ -142,10 +326,38 @@ static bool device_has_extension(const VkExtensionProperties *exts, uint32_t cou
     return false;
 }
 
-static int collect_spv_files(const char *spv_dir, const char *filter, ProbeFile *out, int max_out) {
-    DIR *dir = opendir(spv_dir);
+static int cmp_probe_file(const void *a, const void *b) {
+    const ProbeFile *pa = (const ProbeFile *)a;
+    const ProbeFile *pb = (const ProbeFile *)b;
+    return strcmp(pa->stem, pb->stem);
+}
+
+static bool has_suffix(const char *s, const char *suffix) {
+    size_t sl = strlen(s);
+    size_t sufl = strlen(suffix);
+    if (sl < sufl) {
+        return false;
+    }
+    return strcmp(s + (sl - sufl), suffix) == 0;
+}
+
+static int finish_capture(int rc, ProbeFile *probes, int spv_fd, int out_fd) {
+    free(probes);
+    close_fd(spv_fd);
+    close_fd(out_fd);
+    return rc;
+}
+
+static int collect_spv_files(int spv_fd, const char *filter, ProbeFile *out, int max_out) {
+    int dupfd = dup(spv_fd);
+    if (dupfd < 0) {
+        fprintf(stderr, "[err] dup(spv dir) failed: %s\n", strerror(errno));
+        return -1;
+    }
+    DIR *dir = fdopendir(dupfd);
     if (!dir) {
-        fprintf(stderr, "[err] opendir(%s) failed: %s\n", spv_dir, strerror(errno));
+        close(dupfd);
+        fprintf(stderr, "[err] fdopendir(spv dir) failed: %s\n", strerror(errno));
         return -1;
     }
     int n = 0;
@@ -161,14 +373,22 @@ static int collect_spv_files(const char *spv_dir, const char *filter, ProbeFile 
             fprintf(stderr, "[warn] Hit MAX_PROBES (%d); truncating list\n", max_out);
             break;
         }
-        size_t stem_len = strlen(ent->d_name) - 4;
-        if (stem_len >= sizeof(out[n].stem)) {
-            stem_len = sizeof(out[n].stem) - 1;
+        /* Keep the directory entry intact. Truncating the stem would alias two shaders. */
+        if (!component_is_confined(ent->d_name)) {
+            continue;
         }
+        size_t name_len = strlen(ent->d_name);
+        if (name_len == 0 || name_len >= sizeof(out[n].name)) {
+            continue;
+        }
+        size_t stem_len = name_len - 4;
+        if (stem_len == 0 || stem_len >= sizeof(out[n].stem)) {
+            continue;
+        }
+        memcpy(out[n].name, ent->d_name, name_len + 1);
         memcpy(out[n].stem, ent->d_name, stem_len);
         out[n].stem[stem_len] = '\0';
-        int written = snprintf(out[n].spv_path, sizeof(out[n].spv_path), "%s/%s", spv_dir, ent->d_name);
-        if (written < 0 || (size_t)written >= sizeof(out[n].spv_path)) {
+        if (!component_is_confined(out[n].stem)) {
             continue;
         }
         ++n;
@@ -190,6 +410,14 @@ int main(int argc, char **argv) {
     const char *out_dir = NULL;
     const char *filter = NULL;
     uint32_t device_index = 0;
+    int spv_fd = -1;
+    int out_fd = -1;
+    ProbeFile *probes = NULL;
+    VkInstance instance = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+    VkPipelineLayout pipe_layout = VK_NULL_HANDLE;
+    FILE *mfp = NULL;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--spv-dir") == 0 && i + 1 < argc) {
@@ -202,34 +430,43 @@ int main(int argc, char **argv) {
             filter = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             usage(argv[0]);
-            return 0;
+            return finish_capture(0, probes, spv_fd, out_fd);
         } else {
             fprintf(stderr, "[err] Unknown option: %s\n", argv[i]);
             usage(argv[0]);
-            return 2;
+            return finish_capture(2, probes, spv_fd, out_fd);
         }
     }
 
     if (!spv_dir || !out_dir) {
         usage(argv[0]);
-        return 2;
+        return finish_capture(2, probes, spv_fd, out_fd);
     }
 
     if (mkdir(out_dir, 0755) != 0 && errno != EEXIST) {
         fprintf(stderr, "[err] mkdir(%s) failed: %s\n", out_dir, strerror(errno));
-        return 1;
+        return finish_capture(1, probes, spv_fd, out_fd);
+    }
+    out_fd = open(out_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (out_fd < 0) {
+        fprintf(stderr, "[err] open(%s) failed: %s\n", out_dir, strerror(errno));
+        return finish_capture(1, probes, spv_fd, out_fd);
+    }
+    spv_fd = open(spv_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (spv_fd < 0) {
+        fprintf(stderr, "[err] open(%s) failed: %s\n", spv_dir, strerror(errno));
+        return finish_capture(1, probes, spv_fd, out_fd);
     }
 
-    ProbeFile *probes = (ProbeFile *)calloc(MAX_PROBES, sizeof(ProbeFile));
+    probes = (ProbeFile *)calloc(MAX_PROBES, sizeof(ProbeFile));
     if (!probes) {
         fprintf(stderr, "[err] OOM\n");
-        return 1;
+        return finish_capture(1, probes, spv_fd, out_fd);
     }
-    int probe_count = collect_spv_files(spv_dir, filter, probes, MAX_PROBES);
+    int probe_count = collect_spv_files(spv_fd, filter, probes, MAX_PROBES);
     if (probe_count <= 0) {
         fprintf(stderr, "[err] No .spv files found in %s\n", spv_dir);
-        free(probes);
-        return 1;
+        return finish_capture(1, probes, spv_fd, out_fd);
     }
     fprintf(stderr, "[info] Found %d .spv probes in %s\n", probe_count, spv_dir);
 
@@ -248,31 +485,35 @@ int main(int argc, char **argv) {
     inst_ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     inst_ci.pApplicationInfo = &app_info;
 
-    VkInstance instance = VK_NULL_HANDLE;
     VkResult vr = vkCreateInstance(&inst_ci, NULL, &instance);
     if (vr != VK_SUCCESS) {
         fprintf(stderr, "[err] vkCreateInstance failed: %d\n", (int)vr);
-        free(probes);
-        return 1;
+        return finish_capture(1, probes, spv_fd, out_fd);
     }
 
     /* 2. Select Physical Device */
     uint32_t phys_count = 0;
     vr = vkEnumeratePhysicalDevices(instance, &phys_count, NULL);
-    if (vr != VK_SUCCESS || phys_count == 0) {
-        fprintf(stderr, "[err] No Vulkan physical devices found (vr=%d)\n", (int)vr);
+    if (vr != VK_SUCCESS || phys_count == 0 || phys_count > MAX_PHYS_DEVICES) {
+        fprintf(stderr, "[err] No Vulkan physical devices found (vr=%d count=%u)\n", (int)vr, phys_count);
         vkDestroyInstance(instance, NULL);
-        free(probes);
-        return 1;
+        return finish_capture(1, probes, spv_fd, out_fd);
     }
-    VkPhysicalDevice *phys_devs = (VkPhysicalDevice *)calloc(phys_count, sizeof(VkPhysicalDevice));
-    vkEnumeratePhysicalDevices(instance, &phys_count, phys_devs);
-    if (device_index >= phys_count) {
-        fprintf(stderr, "[err] device-index %u out of range (count=%u)\n", device_index, phys_count);
+    uint32_t phys_alloc = phys_count;
+    VkPhysicalDevice *phys_devs =
+        (VkPhysicalDevice *)calloc_bounded(phys_alloc, sizeof(VkPhysicalDevice), MAX_PHYS_DEVICES);
+    if (phys_devs == NULL) {
+        fprintf(stderr, "[err] OOM allocating physical devices\n");
+        vkDestroyInstance(instance, NULL);
+        return finish_capture(1, probes, spv_fd, out_fd);
+    }
+    vr = vkEnumeratePhysicalDevices(instance, &phys_count, phys_devs);
+    if (vr != VK_SUCCESS || phys_count > phys_alloc || device_index >= phys_count) {
+        fprintf(stderr, "[err] vkEnumeratePhysicalDevices failed or device-index %u out of range (vr=%d count=%u)\n",
+                device_index, (int)vr, phys_count);
         free(phys_devs);
         vkDestroyInstance(instance, NULL);
-        free(probes);
-        return 1;
+        return finish_capture(1, probes, spv_fd, out_fd);
     }
     VkPhysicalDevice phys = phys_devs[device_index];
     free(phys_devs);
@@ -312,8 +553,26 @@ int main(int argc, char **argv) {
     /* Query queue families for compute */
     uint32_t qf_count = 0;
     vkGetPhysicalDeviceQueueFamilyProperties(phys, &qf_count, NULL);
-    VkQueueFamilyProperties *qf_props = (VkQueueFamilyProperties *)calloc(qf_count, sizeof(VkQueueFamilyProperties));
-    vkGetPhysicalDeviceQueueFamilyProperties(phys, &qf_count, qf_props);
+    if (qf_count > MAX_QUEUE_FAMILIES) {
+        qf_count = MAX_QUEUE_FAMILIES;
+    }
+    VkQueueFamilyProperties *qf_props = NULL;
+    uint32_t qf_alloc = qf_count;
+    if (qf_alloc > 0) {
+        qf_props = (VkQueueFamilyProperties *)calloc_bounded(qf_alloc, sizeof(VkQueueFamilyProperties), MAX_QUEUE_FAMILIES);
+        if (qf_props == NULL) {
+            fprintf(stderr, "[err] OOM allocating queue families\n");
+            vkDestroyInstance(instance, NULL);
+            return finish_capture(1, probes, spv_fd, out_fd);
+        }
+        uint32_t qf_query = qf_alloc;
+        vkGetPhysicalDeviceQueueFamilyProperties(phys, &qf_query, qf_props);
+        if (qf_query < qf_alloc) {
+            qf_count = qf_query;
+        } else {
+            qf_count = qf_alloc;
+        }
+    }
     uint32_t compute_qf = UINT32_MAX;
     for (uint32_t i = 0; i < qf_count; ++i) {
         if (qf_props[i].queueFlags & VK_QUEUE_COMPUTE_BIT) {
@@ -325,16 +584,33 @@ int main(int argc, char **argv) {
     if (compute_qf == UINT32_MAX) {
         fprintf(stderr, "[err] No compute queue family found\n");
         vkDestroyInstance(instance, NULL);
-        free(probes);
-        return 1;
+        return finish_capture(1, probes, spv_fd, out_fd);
     }
 
     /* Enumerate device extensions */
     uint32_t ext_count = 0;
-    vkEnumerateDeviceExtensionProperties(phys, NULL, &ext_count, NULL);
-    VkExtensionProperties *exts = (VkExtensionProperties *)calloc(ext_count > 0 ? ext_count : 1, sizeof(VkExtensionProperties));
-    if (ext_count > 0) {
-        vkEnumerateDeviceExtensionProperties(phys, NULL, &ext_count, exts);
+    vr = vkEnumerateDeviceExtensionProperties(phys, NULL, &ext_count, NULL);
+    if (vr != VK_SUCCESS || ext_count > MAX_DEVICE_EXTS) {
+        fprintf(stderr, "[err] vkEnumerateDeviceExtensionProperties failed (vr=%d count=%u)\n", (int)vr, ext_count);
+        vkDestroyInstance(instance, NULL);
+        return finish_capture(1, probes, spv_fd, out_fd);
+    }
+    VkExtensionProperties *exts = NULL;
+    uint32_t ext_alloc = ext_count;
+    if (ext_alloc > 0) {
+        exts = (VkExtensionProperties *)calloc_bounded(ext_alloc, sizeof(VkExtensionProperties), MAX_DEVICE_EXTS);
+        if (exts == NULL) {
+            fprintf(stderr, "[err] OOM allocating device extensions\n");
+            vkDestroyInstance(instance, NULL);
+            return finish_capture(1, probes, spv_fd, out_fd);
+        }
+        vr = vkEnumerateDeviceExtensionProperties(phys, NULL, &ext_count, exts);
+        if (vr != VK_SUCCESS || ext_count > ext_alloc) {
+            fprintf(stderr, "[err] vkEnumerateDeviceExtensionProperties grew past the allocation (vr=%d)\n", (int)vr);
+            free(exts);
+            vkDestroyInstance(instance, NULL);
+            return finish_capture(1, probes, spv_fd, out_fd);
+        }
     }
 
     bool has_exec_props = false;
@@ -451,13 +727,11 @@ int main(int argc, char **argv) {
     dci.ppEnabledExtensionNames = enabled_exts;
     dci.pEnabledFeatures = &enable_feats;
 
-    VkDevice device = VK_NULL_HANDLE;
     vr = vkCreateDevice(phys, &dci, NULL, &device);
     if (vr != VK_SUCCESS) {
         fprintf(stderr, "[err] vkCreateDevice failed: %d\n", (int)vr);
         vkDestroyInstance(instance, NULL);
-        free(probes);
-        return 1;
+        return finish_capture(1, probes, spv_fd, out_fd);
     }
 
     fprintf(stderr,
@@ -517,14 +791,12 @@ int main(int argc, char **argv) {
     dsl_ci.bindingCount = 1;
     dsl_ci.pBindings = &ssbo_binding;
 
-    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
     vr = vkCreateDescriptorSetLayout(device, &dsl_ci, NULL, &dsl);
     if (vr != VK_SUCCESS) {
         fprintf(stderr, "[err] vkCreateDescriptorSetLayout failed: %d\n", (int)vr);
         vkDestroyDevice(device, NULL);
         vkDestroyInstance(instance, NULL);
-        free(probes);
-        return 1;
+        return finish_capture(1, probes, spv_fd, out_fd);
     }
 
     VkPushConstantRange pc_range;
@@ -541,29 +813,35 @@ int main(int argc, char **argv) {
     pl_ci.pushConstantRangeCount = 1;
     pl_ci.pPushConstantRanges = &pc_range;
 
-    VkPipelineLayout pipe_layout = VK_NULL_HANDLE;
     vr = vkCreatePipelineLayout(device, &pl_ci, NULL, &pipe_layout);
     if (vr != VK_SUCCESS) {
         fprintf(stderr, "[err] vkCreatePipelineLayout failed: %d\n", (int)vr);
         vkDestroyDescriptorSetLayout(device, dsl, NULL);
         vkDestroyDevice(device, NULL);
         vkDestroyInstance(instance, NULL);
-        free(probes);
-        return 1;
+        return finish_capture(1, probes, spv_fd, out_fd);
     }
 
-    /* 4. Open capture_manifest.json */
-    char manifest_path[MAX_PATH_LEN];
-    snprintf(manifest_path, sizeof(manifest_path), "%s/capture_manifest.json", out_dir);
-    FILE *mfp = fopen(manifest_path, "wb");
-    if (!mfp) {
-        fprintf(stderr, "[err] Cannot create %s: %s\n", manifest_path, strerror(errno));
+    /* 4. Open capture_manifest.json inside the output directory. Do not follow a planted symlink. */
+    int manifest_fd = openat(out_fd, "capture_manifest.json",
+                             O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (manifest_fd < 0) {
+        fprintf(stderr, "[err] Cannot create capture_manifest.json: %s\n", strerror(errno));
         vkDestroyPipelineLayout(device, pipe_layout, NULL);
         vkDestroyDescriptorSetLayout(device, dsl, NULL);
         vkDestroyDevice(device, NULL);
         vkDestroyInstance(instance, NULL);
-        free(probes);
-        return 1;
+        return finish_capture(1, probes, spv_fd, out_fd);
+    }
+    mfp = fdopen(manifest_fd, "wb");
+    if (!mfp) {
+        close(manifest_fd);
+        fprintf(stderr, "[err] Cannot fdopen capture_manifest.json: %s\n", strerror(errno));
+        vkDestroyPipelineLayout(device, pipe_layout, NULL);
+        vkDestroyDescriptorSetLayout(device, dsl, NULL);
+        vkDestroyDevice(device, NULL);
+        vkDestroyInstance(instance, NULL);
+        return finish_capture(1, probes, spv_fd, out_fd);
     }
 
     fprintf(mfp, "{\n");
@@ -597,7 +875,7 @@ int main(int argc, char **argv) {
     int ok_count = 0;
     for (int i = 0; i < probe_count; ++i) {
         size_t spv_size = 0;
-        uint8_t *spv_bytes = read_entire_file(probes[i].spv_path, &spv_size);
+        uint8_t *spv_bytes = read_confined_at(spv_fd, probes[i].name, &spv_size);
 
         fprintf(mfp, "    {\n");
         fprintf(mfp, "      \"name\": ");
@@ -606,7 +884,7 @@ int main(int argc, char **argv) {
         fprintf(mfp, "      \"spv_size\": %zu,\n", spv_size);
 
         if (!spv_bytes) {
-            fprintf(stderr, "[err] Failed reading %s\n", probes[i].spv_path);
+            fprintf(stderr, "[err] Failed reading %s\n", probes[i].name);
             fprintf(mfp, "      \"status\": \"READ_ERROR\"\n");
             fprintf(mfp, "    }%s\n", (i + 1 < probe_count) ? "," : "");
             continue;
@@ -690,12 +968,19 @@ int main(int argc, char **argv) {
         char cache_file_rel[320] = "";
         vr = vkGetPipelineCacheData(device, cache, &cache_size, NULL);
         if (vr == VK_SUCCESS && cache_size > 0) {
-            uint8_t *cache_buf = (uint8_t *)malloc(cache_size);
-            if (cache_buf && vkGetPipelineCacheData(device, cache, &cache_size, cache_buf) == VK_SUCCESS) {
-                char out_path[MAX_PATH_LEN];
-                snprintf(cache_file_rel, sizeof(cache_file_rel), "%s.pipeline_cache.bin", probes[i].stem);
-                snprintf(out_path, sizeof(out_path), "%s/%s", out_dir, cache_file_rel);
-                write_entire_file(out_path, cache_buf, cache_size);
+            size_t cache_alloc = cache_size;
+            uint8_t *cache_buf = (uint8_t *)malloc(cache_alloc);
+            size_t cache_query = cache_alloc;
+            if (cache_buf != NULL &&
+                vkGetPipelineCacheData(device, cache, &cache_query, cache_buf) == VK_SUCCESS &&
+                cache_query <= cache_alloc &&
+                format_confined_component(cache_file_rel, sizeof(cache_file_rel), "%s.pipeline_cache.bin",
+                                          probes[i].stem) &&
+                write_confined_at(out_fd, cache_file_rel, cache_buf, cache_query)) {
+                cache_size = cache_query;
+            } else {
+                cache_file_rel[0] = '\0';
+                cache_size = 0;
             }
             free(cache_buf);
         }
@@ -720,10 +1005,15 @@ int main(int argc, char **argv) {
             handles.sType = VK_STRUCTURE_TYPE_PIPELINE_BINARY_HANDLES_INFO_KHR;
 
             if (pfn_create_pbins(device, &pb_ci, NULL, &handles) == VK_SUCCESS && handles.pipelineBinaryCount > 0) {
-                VkPipelineBinaryKHR *bins = (VkPipelineBinaryKHR *)calloc(
-                    handles.pipelineBinaryCount, sizeof(VkPipelineBinaryKHR));
-                handles.pPipelineBinaries = bins;
-                if (bins && pfn_create_pbins(device, &pb_ci, NULL, &handles) == VK_SUCCESS) {
+                uint32_t bin_alloc = handles.pipelineBinaryCount;
+                VkPipelineBinaryKHR *bins = (VkPipelineBinaryKHR *)calloc_bounded(
+                    bin_alloc, sizeof(VkPipelineBinaryKHR), MAX_CAPTURE_OBJECTS);
+                if (bins != NULL) {
+                    handles.pPipelineBinaries = bins;
+                    handles.pipelineBinaryCount = bin_alloc;
+                }
+                if (bins && pfn_create_pbins(device, &pb_ci, NULL, &handles) == VK_SUCCESS &&
+                    handles.pipelineBinaryCount <= bin_alloc) {
                     for (uint32_t b = 0; b < handles.pipelineBinaryCount; ++b) {
                         VkPipelineBinaryDataInfoKHR dinfo;
                         memset(&dinfo, 0, sizeof(dinfo));
@@ -739,16 +1029,23 @@ int main(int argc, char **argv) {
                         char bkey_hex[VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR * 2 + 1] = "";
 
                         if (pfn_get_pbin_data(device, &dinfo, &bkey, &bsize, NULL) == VK_SUCCESS && bsize > 0) {
-                            uint8_t *bbuf = (uint8_t *)malloc(bsize);
-                            if (bbuf && pfn_get_pbin_data(device, &dinfo, &bkey, &bsize, bbuf) == VK_SUCCESS) {
-                                char out_path[MAX_PATH_LEN];
-                                snprintf(bfile_rel, sizeof(bfile_rel), "%s.pipeline_binary_%u.bin", probes[i].stem, b);
-                                snprintf(out_path, sizeof(out_path), "%s/%s", out_dir, bfile_rel);
-                                write_entire_file(out_path, bbuf, bsize);
+                            size_t balloc = bsize;
+                            uint8_t *bbuf = (uint8_t *)malloc(balloc);
+                            size_t bquery = balloc;
+                            if (bbuf != NULL &&
+                                pfn_get_pbin_data(device, &dinfo, &bkey, &bquery, bbuf) == VK_SUCCESS &&
+                                bquery <= balloc &&
+                                format_confined_component(bfile_rel, sizeof(bfile_rel), "%s.pipeline_binary_%u.bin",
+                                                          probes[i].stem, b) &&
+                                write_confined_at(out_fd, bfile_rel, bbuf, bquery)) {
+                                bsize = bquery;
                                 uint32_t klen = bkey.keySize <= VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR
                                                     ? bkey.keySize
                                                     : VK_MAX_PIPELINE_BINARY_KEY_SIZE_KHR;
                                 bytes_to_hex(bkey.key, klen, bkey_hex);
+                            } else {
+                                bfile_rel[0] = '\0';
+                                bsize = 0;
                             }
                             free(bbuf);
                         }
@@ -782,13 +1079,19 @@ int main(int argc, char **argv) {
 
             uint32_t exec_count = 0;
             if (pfn_get_exec_props(device, &pinfo, &exec_count, NULL) == VK_SUCCESS && exec_count > 0) {
-                VkPipelineExecutablePropertiesKHR *eprops = (VkPipelineExecutablePropertiesKHR *)calloc(
-                    exec_count, sizeof(VkPipelineExecutablePropertiesKHR));
-                for (uint32_t e = 0; e < exec_count; ++e) {
-                    eprops[e].sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR;
+                uint32_t exec_alloc = exec_count;
+                VkPipelineExecutablePropertiesKHR *eprops = (VkPipelineExecutablePropertiesKHR *)calloc_bounded(
+                    exec_alloc, sizeof(VkPipelineExecutablePropertiesKHR), MAX_CAPTURE_OBJECTS);
+                if (eprops != NULL) {
+                    for (uint32_t e = 0; e < exec_alloc; ++e) {
+                        eprops[e].sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR;
+                    }
                 }
-                if (pfn_get_exec_props(device, &pinfo, &exec_count, eprops) == VK_SUCCESS) {
-                    for (uint32_t e = 0; e < exec_count; ++e) {
+                uint32_t exec_query = exec_alloc;
+                if (eprops != NULL &&
+                    pfn_get_exec_props(device, &pinfo, &exec_query, eprops) == VK_SUCCESS &&
+                    exec_query <= exec_alloc) {
+                    for (uint32_t e = 0; e < exec_query; ++e) {
                         VkPipelineExecutableInfoKHR einfo;
                         memset(&einfo, 0, sizeof(einfo));
                         einfo.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR;
@@ -801,39 +1104,65 @@ int main(int argc, char **argv) {
 
                         uint32_t ir_count = 0;
                         if (pfn_get_exec_irs(device, &einfo, &ir_count, NULL) == VK_SUCCESS && ir_count > 0) {
+                            uint32_t ir_alloc = ir_count;
                             VkPipelineExecutableInternalRepresentationKHR *irs =
-                                (VkPipelineExecutableInternalRepresentationKHR *)calloc(
-                                    ir_count, sizeof(VkPipelineExecutableInternalRepresentationKHR));
-                            for (uint32_t r = 0; r < ir_count; ++r) {
-                                irs[r].sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INTERNAL_REPRESENTATION_KHR;
+                                (VkPipelineExecutableInternalRepresentationKHR *)calloc_bounded(
+                                    ir_alloc, sizeof(VkPipelineExecutableInternalRepresentationKHR),
+                                    MAX_CAPTURE_OBJECTS);
+                            if (irs != NULL) {
+                                for (uint32_t r = 0; r < ir_alloc; ++r) {
+                                    irs[r].sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INTERNAL_REPRESENTATION_KHR;
+                                }
                             }
-                            if (pfn_get_exec_irs(device, &einfo, &ir_count, irs) == VK_SUCCESS) {
-                                for (uint32_t r = 0; r < ir_count; ++r) {
+                            uint32_t ir_query = ir_alloc;
+                            if (irs != NULL &&
+                                pfn_get_exec_irs(device, &einfo, &ir_query, irs) == VK_SUCCESS &&
+                                ir_query <= ir_alloc) {
+                                bool ir_ok = true;
+                                for (uint32_t r = 0; r < ir_query; ++r) {
                                     if (irs[r].dataSize > 0) {
                                         irs[r].pData = malloc(irs[r].dataSize);
+                                        if (irs[r].pData == NULL) {
+                                            ir_ok = false;
+                                        }
                                     }
                                 }
-                                if (pfn_get_exec_irs(device, &einfo, &ir_count, irs) == VK_SUCCESS) {
-                                    for (uint32_t r = 0; r < ir_count; ++r) {
-                                        char ir_rel[320] = "";
-                                        if (irs[r].pData && irs[r].dataSize > 0) {
-                                            char out_path[MAX_PATH_LEN];
-                                            snprintf(ir_rel, sizeof(ir_rel), "%s.exec_%u_ir_%u.%s",
-                                                     probes[i].stem, e, r, irs[r].isText ? "txt" : "bin");
-                                            snprintf(out_path, sizeof(out_path), "%s/%s", out_dir, ir_rel);
-                                            write_entire_file(out_path, irs[r].pData, irs[r].dataSize);
-                                        }
-                                        fprintf(mfp, "%s{\"name\": ", (r > 0) ? ", " : "");
-                                        json_escape_fputs(mfp, irs[r].name);
-                                        fprintf(mfp, ", \"is_text\": %s, \"size\": %zu, \"file\": ",
-                                                irs[r].isText ? "true" : "false", irs[r].dataSize);
-                                        json_escape_fputs(mfp, ir_rel);
-                                        fprintf(mfp, "}");
+                                if (!ir_ok) {
+                                    for (uint32_t r = 0; r < ir_query; ++r) {
                                         free(irs[r].pData);
+                                        irs[r].pData = NULL;
                                     }
                                 } else {
-                                    for (uint32_t r = 0; r < ir_count; ++r) {
-                                        free(irs[r].pData);
+                                    uint32_t ir_fill = ir_query;
+                                    if (pfn_get_exec_irs(device, &einfo, &ir_fill, irs) == VK_SUCCESS &&
+                                        ir_fill <= ir_query) {
+                                        for (uint32_t r = 0; r < ir_fill; ++r) {
+                                            char ir_rel[320] = "";
+                                            if (irs[r].pData != NULL && irs[r].dataSize > 0) {
+                                                if (!(format_confined_component(
+                                                          ir_rel, sizeof(ir_rel), "%s.exec_%u_ir_%u.%s",
+                                                          probes[i].stem, e, r, irs[r].isText ? "txt" : "bin") &&
+                                                      write_confined_at(out_fd, ir_rel, irs[r].pData,
+                                                                        irs[r].dataSize))) {
+                                                    ir_rel[0] = '\0';
+                                                }
+                                            }
+                                            fprintf(mfp, "%s{\"name\": ", (r > 0) ? ", " : "");
+                                            json_escape_fputs(mfp, irs[r].name);
+                                            fprintf(mfp, ", \"is_text\": %s, \"size\": %zu, \"file\": ",
+                                                    irs[r].isText ? "true" : "false", irs[r].dataSize);
+                                            json_escape_fputs(mfp, ir_rel);
+                                            fprintf(mfp, "}");
+                                        }
+                                        for (uint32_t r = 0; r < ir_query; ++r) {
+                                            free(irs[r].pData);
+                                            irs[r].pData = NULL;
+                                        }
+                                    } else {
+                                        for (uint32_t r = 0; r < ir_query; ++r) {
+                                            free(irs[r].pData);
+                                            irs[r].pData = NULL;
+                                        }
                                     }
                                 }
                             }
@@ -856,14 +1185,25 @@ int main(int argc, char **argv) {
     }
 
     fprintf(mfp, "  ]\n}\n");
-    fclose(mfp);
+    if (fclose(mfp) != 0) {
+        mfp = NULL;
+        fprintf(stderr, "[err] Failed to flush capture_manifest.json\n");
+        vkDestroyPipelineLayout(device, pipe_layout, NULL);
+        vkDestroyDescriptorSetLayout(device, dsl, NULL);
+        vkDestroyDevice(device, NULL);
+        vkDestroyInstance(instance, NULL);
+        return finish_capture(1, probes, spv_fd, out_fd);
+    }
+    mfp = NULL;
 
-    fprintf(stderr, "[ok] Compiled & captured %d/%d probes -> %s\n", ok_count, probe_count, manifest_path);
+    fprintf(stderr, "[ok] Compiled & captured %d/%d probes -> %s/capture_manifest.json\n",
+            ok_count, probe_count, out_dir);
 
     vkDestroyPipelineLayout(device, pipe_layout, NULL);
     vkDestroyDescriptorSetLayout(device, dsl, NULL);
     vkDestroyDevice(device, NULL);
     vkDestroyInstance(instance, NULL);
-    free(probes);
-    return (ok_count > 0) ? 0 : 1;
+    return finish_capture((ok_count > 0) ? 0 : 1, probes, spv_fd, out_fd);
 }
+
+#endif

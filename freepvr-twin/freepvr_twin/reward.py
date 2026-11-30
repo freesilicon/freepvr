@@ -17,6 +17,81 @@ VALID_TARGETS = (
     "malibu",
 )
 VALID_SEVERITIES = ("error", "warning", "info")
+_CONTRACT_KEYS = frozenset(
+    {
+        "schema_version",
+        "domain",
+        "target",
+        "workload",
+        "pass",
+        "reward",
+        "nmse",
+        "max_abs_err",
+        "sram_bytes",
+        "sram_limit_bytes",
+        "est_hw_us",
+        "eval_ms",
+        "fault_reason",
+        "diagnostics",
+        "checks",
+        "reward_breakdown",
+    }
+)
+
+
+def _is_nonneg_finite(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    number = float(value)
+    return math.isfinite(number) and number >= 0.0
+
+
+def _is_nonneg_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _store_nonneg_float(value: Optional[Any], places: int) -> Optional[float]:
+    if value is None or not _is_nonneg_finite(value):
+        return None
+    return round(float(value), places)
+
+
+def reward_hard_gate(
+    *,
+    nmse: Optional[float] = None,
+    max_abs_err: Optional[float] = None,
+    sram_bytes: Optional[int] = None,
+    sram_limit_bytes: Optional[int] = None,
+    est_hw_us: Optional[float] = None,
+) -> Optional[str]:
+    """Return a hard-gate code when a metric cannot legally score as a pass."""
+    if nmse is not None and not _is_nonneg_finite(nmse):
+        return "NMSE_INVALID"
+    if max_abs_err is not None and not _is_nonneg_finite(max_abs_err):
+        return "MAX_ABS_ERR_INVALID"
+    if est_hw_us is not None and not _is_nonneg_finite(est_hw_us):
+        return "EST_HW_US_INVALID"
+    if sram_bytes is not None and not _is_nonneg_int(sram_bytes):
+        return "SRAM_BYTES_INVALID"
+    if sram_limit_bytes is not None and not _is_nonneg_int(sram_limit_bytes):
+        return "SRAM_LIMIT_INVALID"
+    if (
+        sram_bytes is not None
+        and sram_limit_bytes is not None
+        and sram_bytes > sram_limit_bytes
+    ):
+        return "SRAM_LIMIT_EXCEEDED"
+    return None
+
+
+def _fail_penalty(fault_severity: float) -> float:
+    if (
+        isinstance(fault_severity, bool)
+        or not isinstance(fault_severity, (int, float))
+        or not math.isfinite(float(fault_severity))
+    ):
+        return 1.0
+    return max(0.1, min(1.0, float(fault_severity)))
 
 # Volcanic DXT-48-1536 per-USC on-chip unified/common-store budget (bytes):
 # 256 temps * 128 lanes * 4B = 131072B + 1024 common-store dwords * 4B = 4096B + 512 shared * 4B = 2048B
@@ -52,10 +127,17 @@ def compute_reward(
     ref_hw_us: float = 10.0,
 ) -> tuple[float, Dict[str, float]]:
     """Compute deterministic scalar GRPO reward in [-1.0, 1.0]."""
-    if not passed:
-        # Clamp failed hard-gate rewards strictly inside [-1.0, -0.1]
-        penalty = max(0.1, min(1.0, float(fault_severity)))
-        val = round(-penalty, 6)
+    gate = reward_hard_gate(
+        nmse=nmse,
+        sram_bytes=sram_bytes,
+        sram_limit_bytes=sram_limit_bytes,
+        est_hw_us=est_hw_us,
+    )
+    if not passed or gate is not None:
+        # Clamp failed hard-gate rewards strictly inside [-1.0, -0.1].
+        # Negative NMSE, non-finite metrics, and SRAM over the limit are gates:
+        # they must not score as perfect accuracy, latency, or efficiency.
+        val = round(-_fail_penalty(fault_severity), 6)
         return val, {
             "gate_pass": 0.0,
             "accuracy_score": 0.0,
@@ -66,12 +148,10 @@ def compute_reward(
     # Passing kernels score in (0.0, 1.0]
     if nmse is None:
         acc = 1.0
-    elif math.isnan(nmse) or math.isinf(nmse):
-        acc = 0.0
     else:
         acc = 1.0 / (1.0 + max(0.0, float(nmse)) * 1e4)
 
-    if sram_bytes is not None and sram_limit_bytes and sram_limit_bytes > 0:
+    if sram_bytes is not None and sram_limit_bytes is not None and sram_limit_bytes > 0:
         util = max(0.0, min(1.0, float(sram_bytes) / float(sram_limit_bytes)))
         sram_eff = 1.0 - 0.5 * util
     else:
@@ -114,10 +194,28 @@ def make_verdict(
         raise ValueError(f"invalid domain: {domain}")
     if target not in VALID_TARGETS:
         raise ValueError(f"invalid target: {target}")
+    if isinstance(eval_ms, bool) or not isinstance(eval_ms, (int, float)):
+        raise ValueError("eval_ms must be a number")
+
+    gate = reward_hard_gate(
+        nmse=nmse,
+        max_abs_err=max_abs_err,
+        sram_bytes=sram_bytes,
+        sram_limit_bytes=sram_limit_bytes,
+        est_hw_us=est_hw_us,
+    )
+    eval_num = float(eval_ms)
+    eval_gate = None
+    if not math.isfinite(eval_num):
+        eval_gate = "EVAL_MS_INVALID"
+        stored_eval = 0.0
+    else:
+        stored_eval = round(max(0.0, eval_num), 6)
+    effective_pass = bool(passed) and gate is None and eval_gate is None
 
     diags = diagnostics or []
     reward, breakdown = compute_reward(
-        passed=passed,
+        passed=effective_pass,
         fault_severity=fault_severity,
         nmse=nmse,
         sram_bytes=sram_bytes,
@@ -129,20 +227,25 @@ def make_verdict(
         "domain": domain,
         "target": target,
         "workload": workload,
-        "pass": bool(passed),
+        "pass": effective_pass,
         "reward": reward,
-        "nmse": None if nmse is None else round(float(nmse), 12),
-        "max_abs_err": None if max_abs_err is None else round(float(max_abs_err), 12),
-        "sram_bytes": sram_bytes,
-        "sram_limit_bytes": sram_limit_bytes,
-        "est_hw_us": None if est_hw_us is None else round(float(est_hw_us), 6),
-        "eval_ms": round(max(0.0, float(eval_ms)), 6),
-        "fault_reason": None if passed else (fault_reason or "VALIDATION_FAILED"),
+        "nmse": _store_nonneg_float(nmse, 12),
+        "max_abs_err": _store_nonneg_float(max_abs_err, 12),
+        "sram_bytes": sram_bytes if _is_nonneg_int(sram_bytes) else None,
+        "sram_limit_bytes": sram_limit_bytes if _is_nonneg_int(sram_limit_bytes) else None,
+        "est_hw_us": _store_nonneg_float(est_hw_us, 6),
+        "eval_ms": stored_eval,
+        "fault_reason": None
+        if effective_pass
+        else (fault_reason or gate or eval_gate or "VALIDATION_FAILED"),
         "diagnostics": [d.to_dict() for d in diags],
         "checks": checks,
         "reward_breakdown": breakdown,
     }
     if extra:
+        clash = sorted(_CONTRACT_KEYS.intersection(extra))
+        if clash:
+            raise ValueError(f"extra overwrites verdict contract fields: {clash}")
         verdict.update(extra)
     return verdict
 
@@ -175,7 +278,12 @@ def validate_verdict_schema(verdict: Dict[str, Any]) -> List[str]:
     if not isinstance(verdict.get("pass"), bool):
         errs.append("pass must be bool")
     rew = verdict.get("reward")
-    if not isinstance(rew, (int, float)) or not (-1.0 <= float(rew) <= 1.0):
+    if (
+        isinstance(rew, bool)
+        or not isinstance(rew, (int, float))
+        or not math.isfinite(float(rew))
+        or not (-1.0 <= float(rew) <= 1.0)
+    ):
         errs.append(f"reward out of [-1, 1]: {rew}")
     else:
         if verdict.get("pass") and float(rew) <= 0.0:
@@ -186,8 +294,33 @@ def validate_verdict_schema(verdict: Dict[str, Any]) -> List[str]:
         errs.append("fault_reason must be null on pass")
     if (not verdict.get("pass")) and not isinstance(verdict.get("fault_reason"), str):
         errs.append("fault_reason must be string on failure")
-    if not isinstance(verdict.get("eval_ms"), (int, float)) or verdict["eval_ms"] < 0:
-        errs.append("eval_ms must be >= 0")
+    eval_ms = verdict.get("eval_ms")
+    if (
+        isinstance(eval_ms, bool)
+        or not isinstance(eval_ms, (int, float))
+        or not math.isfinite(float(eval_ms))
+        or float(eval_ms) < 0.0
+    ):
+        errs.append("eval_ms must be a finite number >= 0")
+    for metric in ("nmse", "max_abs_err", "est_hw_us"):
+        if metric not in verdict or verdict[metric] is None:
+            continue
+        if not _is_nonneg_finite(verdict[metric]):
+            errs.append(f"{metric} must be a finite number >= 0")
+    for metric in ("sram_bytes", "sram_limit_bytes"):
+        if metric not in verdict or verdict[metric] is None:
+            continue
+        if not _is_nonneg_int(verdict[metric]):
+            errs.append(f"{metric} must be an integer >= 0")
+    sram_bytes = verdict.get("sram_bytes")
+    sram_limit = verdict.get("sram_limit_bytes")
+    if (
+        verdict.get("pass") is True
+        and _is_nonneg_int(sram_bytes)
+        and _is_nonneg_int(sram_limit)
+        and sram_bytes > sram_limit
+    ):
+        errs.append("passing verdict exceeds sram_limit_bytes")
     if not isinstance(verdict.get("checks"), dict):
         errs.append("checks must be object")
     for d in verdict.get("diagnostics", []):

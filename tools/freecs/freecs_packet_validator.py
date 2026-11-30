@@ -24,6 +24,35 @@ from dataclasses import asdict, dataclass
 from typing import Dict, List
 
 
+# Handle-buffer VA lives in the lower 32 bits after an 8-byte shift (35-bit byte window).
+DCE_HANDLE_VA_LIMIT = 1 << 35
+# Legacy Rogue TA_STATE_HEADER bits that Volcanic does not emit.
+_PPP_LEGACY_REMOVED_BITS = (1 << 5) | (1 << 6) | (1 << 9)
+# Bits a Volcanic consumer is allowed to walk. Anything else desynchronizes the dword stream.
+_PPP_HEADER_VALID_MASK = (
+    (1 << 0)
+    | (1 << 1)
+    | (1 << 2)
+    | (1 << 3)
+    | (1 << 4)
+    | (1 << 7)
+    | (1 << 8)
+    | (1 << 10)
+    | (1 << 11)
+    | (0xF << 12)
+    | (1 << 16)
+    | (1 << 17)
+    | (1 << 18)
+    | (1 << 19)
+    | (1 << 20)
+    | (1 << 21)
+    | (1 << 22)
+    | (1 << 23)
+    | (1 << 25)
+)
+# PBE stores dev_va[44:0] plus dev_va[47]. Bits 45:46 are not in the state words.
+_PBE_UNSTORED_VA_BITS = 0x3 << 45
+
 # --- DCE (Draw Call Engine) QWORD opcodes in QWORD0[63:56] ---
 DCE_OPCODES: Dict[int, str] = {
     0x01: "DCE_PPP_STATE_UPDATE",
@@ -60,39 +89,56 @@ class DcePppUpdate:
     addr: int
 
 
+def _require_int(name: str, value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer")
+    return value
+
+
 def pack_dce_handle_entry(dev_va: int, dword_count: int) -> int:
-    """Pack a 64-bit DCE_HANDLE_ENTRY (`qword_count[63:32] | ((dev_va + 7) >> 3)`)."""
+    """Pack a 64-bit DCE_HANDLE_ENTRY (`qword_count[63:32] | (dev_va >> 3)`)."""
+    dev_va = _require_int("dev_va", dev_va)
+    dword_count = _require_int("dword_count", dword_count)
+    if dev_va <= 0 or dev_va >= DCE_HANDLE_VA_LIMIT:
+        raise ValueError(f"DCE component stream VA outside (0, 2^35): 0x{dev_va:x}")
     if (dev_va & 0x7) != 0:
         raise ValueError(f"DCE component stream VA must be 8-byte aligned: 0x{dev_va:x}")
-    if (dword_count & 0x1) != 0:
-        raise ValueError(f"DCE component stream dword_count must be even: {dword_count}")
-    va_shifted = dev_va >> 3
-    if va_shifted >= (1 << 32):
-        raise ValueError(f"DCE component stream VA exceeds 35-bit lower window: 0x{dev_va:x}")
+    if dword_count <= 0 or (dword_count & 0x1) != 0:
+        raise ValueError(f"DCE component stream dword_count must be positive and even: {dword_count}")
     qwords = dword_count >> 1
-    return ((qwords & 0xFFFFFFFF) << 32) | va_shifted
+    if qwords <= 0 or qwords > 0xFFFFFFFF:
+        raise ValueError(f"DCE component stream qword count exceeds uint32: {qwords}")
+    packed = (qwords << 32) | (dev_va >> 3)
+    if packed > 0xFFFFFFFFFFFFFFFF:
+        raise ValueError("DCE handle entry does not fit in uint64")
+    return packed
 
 
 def pack_dce_ppp_state_update(addr: int, word_count: int) -> int:
     """Pack DCE opcode 0x01 (`DCE_PPP_STATE_UPDATE`, 1 QWORD)."""
+    addr = _require_int("addr", addr)
+    word_count = _require_int("word_count", word_count)
+    if addr <= 0 or addr >= (1 << 48):
+        raise ValueError(f"PPP state VA outside (0, 2^48): 0x{addr:x}")
     if (addr & 0x3) != 0:
         raise ValueError(f"PPP state VA must be 4-byte aligned: 0x{addr:x}")
-    if not (0 <= word_count < (1 << 10)):
-        raise ValueError(f"PPP word_count out of 10-bit range: {word_count}")
-    addr_dw = addr >> 2
-    if addr_dw >= (1 << 46):
-        raise ValueError(f"PPP state VA exceeds 48-bit address space: 0x{addr:x}")
-    return (0x01 << 56) | (word_count << 46) | addr_dw
+    if not (1 <= word_count <= 1023):
+        raise ValueError(f"PPP word_count out of range [1, 1023]: {word_count}")
+    return (0x01 << 56) | (word_count << 46) | (addr >> 2)
 
 
 def unpack_dce_ppp_state_update(qword: int) -> DcePppUpdate:
+    qword = _require_int("qword", qword)
+    if qword < 0 or qword > 0xFFFFFFFFFFFFFFFF:
+        raise ValueError(f"DCE qword out of uint64 range: {qword}")
     op = (qword >> 56) & 0xFF
     if op != 0x01:
         raise ValueError(f"Expected DCE_PPP_STATE_UPDATE opcode 0x01, got 0x{op:02x}")
-    return DcePppUpdate(
-        word_count=(qword >> 46) & 0x3FF,
-        addr=(qword & ((1 << 46) - 1)) << 2,
-    )
+    word_count = (qword >> 46) & 0x3FF
+    addr = (qword & ((1 << 46) - 1)) << 2
+    if word_count == 0 or addr == 0:
+        raise ValueError(f"PPP state update is empty: word_count={word_count} addr=0x{addr:x}")
+    return DcePppUpdate(word_count=word_count, addr=addr)
 
 
 def ppp_state_header_dword_count(header: int) -> int:
@@ -100,11 +146,18 @@ def ppp_state_header_dword_count(header: int) -> int:
     Compute total emitted dwords (including header) for a Volcanic `TA_STATE_HEADER`.
 
     Legacy Rogue bits `[5]` (`dbsc`), `[6]` (`pds_ptr0`), and `[9]` (`pds_ptr3`) are
-    unused on Volcanic `DXT-48-1536` and rejected if set.
+    unused on Volcanic `DXT-48-1536` and rejected if set. Reserved bits are rejected
+    too: counting them as absent walks the wrong number of following dwords.
     """
-    removed_mask = (1 << 5) | (1 << 6) | (1 << 9)
-    if header & removed_mask:
-        raise ValueError(f"Legacy Rogue-only TA_STATE_HEADER bits set: 0x{header & removed_mask:08x}")
+    header = _require_int("header", header)
+    if header < 0 or header > 0xFFFFFFFF:
+        raise ValueError(f"TA_STATE_HEADER must be a uint32: {header}")
+    removed = header & _PPP_LEGACY_REMOVED_BITS
+    if removed:
+        raise ValueError(f"Legacy Rogue-only TA_STATE_HEADER bits set: 0x{removed:08x}")
+    unknown = header & ~(_PPP_HEADER_VALID_MASK | _PPP_LEGACY_REMOVED_BITS)
+    if unknown:
+        raise ValueError(f"TA_STATE_HEADER sets reserved bits: 0x{unknown:08x}")
 
     dwords = 1  # header itself
     bit_weights = {
@@ -140,7 +193,12 @@ def pack_pbe_state_va(dev_va: int) -> Dict[str, int]:
     Pack a 48-bit Volcanic device VA into `PBESTATE_STATE_WORD0` and `STATE_WORD1` address bits.
 
     Volcanic `PBESTATE_STATE_WORD0` holds raw byte `dev_va[31:0]` (`shift=0`, NOT `shift=2`).
+    Address 0 (empty tile) is representable. Bits 45:46 and anything above bit 47 are not,
+    so those values are rejected instead of being silently dropped.
     """
+    dev_va = _require_int("dev_va", dev_va)
+    if dev_va < 0 or dev_va >= (1 << 48) or (dev_va & _PBE_UNSTORED_VA_BITS) != 0:
+        raise ValueError(f"PBE VA is not round-trip safe in PBESTATE address bits: 0x{dev_va:x}")
     w0_addr_lo = dev_va & 0xFFFFFFFF
     w1_addr_hi = (dev_va >> 32) & 0x1FFF       # bits [12:0] = dev_va[44:32]
     w1_addr_top = ((dev_va >> 47) & 0x1) << 13  # bit  [13]   = dev_va[47]
@@ -151,10 +209,14 @@ def pack_pbe_state_va(dev_va: int) -> Dict[str, int]:
 
 
 def unpack_pbe_state_va(state_word0: int, state_word1: int) -> int:
+    state_word0 = _require_int("state_word0", state_word0)
+    state_word1 = _require_int("state_word1", state_word1)
+    if state_word0 < 0 or state_word1 < 0 or state_word0 > 0xFFFFFFFF or state_word1 > 0xFFFFFFFF:
+        raise ValueError("PBE state words must be uint32 values")
     lo = state_word0 & 0xFFFFFFFF
     hi = state_word1 & 0x1FFF
     top = (state_word1 >> 13) & 0x1
-    # Canonical 48-bit sign/top-bit reconstruction (bits [46:45] mirror top or zero in 40/48-bit VA)
+    # Canonical reconstruction: dev_va[44:0] plus dev_va[47]. Bits 45:46 stay clear.
     return lo | (hi << 32) | (top << 47)
 
 
@@ -167,6 +229,9 @@ def pack_texstate_image_word0_dims(width: int, height: int) -> int:
 
 def decode_texstate_sample_count(image_word2_lo: int) -> int:
     """Clean-room `usclib_volcanic_tex_state_samples`: `1u << ((word2_lo >> 6) & 3)`."""
+    image_word2_lo = _require_int("image_word2_lo", image_word2_lo)
+    if image_word2_lo < 0:
+        raise ValueError(f"TEXSTATE image word2 low half must be non-negative: {image_word2_lo}")
     return 1 << ((image_word2_lo >> 6) & 0x3)
 
 
@@ -224,6 +289,28 @@ def run_self_test() -> int:
 
     # 5. RGX_CR_SOFT_RESET valid mask & 6-step RGXStart sequence
     validate_soft_reset_sequence()
+
+    # 6. Reject encodings that wrap, under-count, or do not round-trip.
+    for reject in (
+        lambda: pack_dce_handle_entry(-8, 2),
+        lambda: pack_dce_handle_entry(0x80, 2**33),
+        lambda: pack_dce_handle_entry(0, 2),
+        lambda: pack_dce_ppp_state_update(-4, 3),
+        lambda: pack_dce_ppp_state_update(4, 0),
+        lambda: unpack_dce_ppp_state_update((0x01 << 56) | 1),
+        lambda: ppp_state_header_dword_count(0x00FF_0D87 | (1 << 24)),
+        lambda: ppp_state_header_dword_count(1 << 31),
+        lambda: pack_pbe_state_va(1 << 45),
+        lambda: pack_pbe_state_va(-1),
+        lambda: decode_texstate_sample_count(-1),
+    ):
+        try:
+            reject()
+        except ValueError:
+            continue
+        raise AssertionError("expected ValueError from bounds rejection")
+    empty_tile = pack_pbe_state_va(0)
+    assert unpack_pbe_state_va(empty_tile["state_word0"], empty_tile["state_word1_addr_bits"]) == 0
 
     print("[self-test] PASS: FreeCS DCE, PPP (0x00ff_0d87=23dw), PBE byte VA, TEXSTATE 32K/smpcnt, SOFT_RESET")
     return 0

@@ -102,9 +102,41 @@ pii_patterns = [
 spdx_required_exts = {".py", ".c", ".h", ".sh", ".comp"}
 violations = []
 
+
+def _read_nofollow(path: Path) -> bytes:
+    """Read a regular file without following a final-component symlink."""
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        chunks = []
+        while True:
+            block = os.read(fd, 1024 * 1024)
+            if not block:
+                break
+            chunks.append(block)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 for rel in rel_paths:
+    rel_path = Path(rel)
+    parts = rel_path.parts
+    if rel_path.is_absolute() or ".." in parts:
+        violations.append(f"[PATH] path escapes repository root: {rel}")
+        continue
+
     p = repo_root / rel
+    if p.is_symlink():
+        violations.append(f"[PATH] symlink is not allowed in clean-room tree: {rel}")
+        continue
     if not p.is_file():
+        continue
+    try:
+        resolved = p.resolve()
+        resolved.relative_to(repo_root)
+    except (OSError, ValueError):
+        violations.append(f"[PATH] path escapes repository root: {rel}")
         continue
 
     name = p.name
@@ -117,12 +149,16 @@ for rel in rel_paths:
         or lower_name.endswith(forbidden_exts)
         or ".so." in lower_name
         or ".fw." in lower_name
-        or (lower_name.endswith(".sh") and not rel.startswith("scripts/"))
+        or (lower_name.endswith(".sh") and (not parts or parts[0] != "scripts"))
     ):
         violations.append(f"[BLOB] Forbidden file or extension: {rel}")
         continue
 
-    raw = p.read_bytes()
+    try:
+        raw = _read_nofollow(p)
+    except OSError:
+        violations.append(f"[PATH] confined open failed: {rel}")
+        continue
 
     # 2. Forbidden binary magic or NUL bytes
     magic_hit = False
