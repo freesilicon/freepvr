@@ -76,7 +76,7 @@ from freepvr_twin.freeusc_sim import (
     evaluate_compute_shader,
     simulate_words,
 )
-from freepvr_twin.reward import validate_verdict_schema
+from freepvr_twin.reward import compute_reward, make_verdict, validate_verdict_schema
 
 
 class TestFreeCSValidate(unittest.TestCase):
@@ -458,6 +458,86 @@ class TestFreeUSCSim(unittest.TestCase):
         self.assertEqual(shift_diag["offset"], 128)
         self.assertIn("0x0155fe36", shift_diag["message"])
         self.assertEqual(validate_verdict_schema(v), [])
+
+
+class TestRewardHardGates(unittest.TestCase):
+    def _verdict(self, **kwargs):
+        base = dict(
+            domain="freecs",
+            target="volcanic-dxt-48-1536",
+            workload="reward-gate",
+            passed=True,
+            eval_ms=1.0,
+            checks={"unit": True},
+        )
+        base.update(kwargs)
+        return make_verdict(**base)
+
+    def test_known_good_score_is_stable(self) -> None:
+        score, parts = compute_reward(
+            passed=True,
+            nmse=0.0,
+            sram_bytes=2588,
+            sram_limit_bytes=137216,
+            est_hw_us=0.166,
+        )
+        self.assertAlmostEqual(score, 0.997424, places=6)
+        self.assertEqual(parts["gate_pass"], 1.0)
+        self.assertGreater(score, 0.0)
+
+    def test_failed_gate_severity_stays_clamped(self) -> None:
+        self.assertEqual(compute_reward(passed=False, fault_severity=0.0)[0], -0.1)
+        self.assertEqual(compute_reward(passed=False, fault_severity=0.4)[0], -0.4)
+        self.assertEqual(compute_reward(passed=False, fault_severity=5.0)[0], -1.0)
+
+    def test_nonfinite_or_negative_nmse_is_a_hard_gate(self) -> None:
+        for bad in (float("nan"), float("inf"), -1.0):
+            score, parts = compute_reward(passed=True, nmse=bad)
+            self.assertLessEqual(score, -0.1, bad)
+            self.assertGreaterEqual(score, -1.0, bad)
+            self.assertEqual(parts["gate_pass"], 0.0)
+            self.assertEqual(parts["accuracy_score"], 0.0)
+            verdict = self._verdict(nmse=bad)
+            self.assertFalse(verdict["pass"])
+            self.assertLessEqual(verdict["reward"], -0.1)
+            self.assertIsNone(verdict["nmse"])
+            self.assertEqual(validate_verdict_schema(verdict), [])
+
+    def test_negative_sram_and_over_budget_are_hard_gates(self) -> None:
+        neg_score, neg_parts = compute_reward(passed=True, sram_bytes=-100, sram_limit_bytes=1000)
+        self.assertLessEqual(neg_score, -0.1)
+        self.assertEqual(neg_parts["sram_efficiency"], 0.0)
+        over = self._verdict(nmse=0.0, sram_bytes=200000, sram_limit_bytes=137216)
+        self.assertFalse(over["pass"])
+        self.assertLessEqual(over["reward"], -0.1)
+        self.assertEqual(over["sram_bytes"], 200000)
+        self.assertEqual(validate_verdict_schema(over), [])
+
+    def test_negative_or_nonfinite_latency_is_not_perfect(self) -> None:
+        for bad in (-5.0, float("nan"), float("-inf")):
+            score, parts = compute_reward(passed=True, est_hw_us=bad)
+            self.assertLessEqual(score, -0.1, bad)
+            self.assertEqual(parts["latency_score"], 0.0)
+            self.assertEqual(parts["gate_pass"], 0.0)
+
+    def test_schema_rejects_reward_forgery_and_illegal_metrics(self) -> None:
+        verdict = self._verdict(nmse=0.0)
+        self.assertEqual(validate_verdict_schema(verdict), [])
+        forged = dict(verdict)
+        forged["nmse"] = -0.25
+        forged["sram_bytes"] = -1
+        forged["est_hw_us"] = -1.0
+        forged["reward"] = True
+        errs = validate_verdict_schema(forged)
+        self.assertTrue(errs)
+        self.assertTrue(any("nmse" in err for err in errs))
+        self.assertTrue(any("sram_bytes" in err for err in errs))
+        self.assertTrue(any("est_hw_us" in err for err in errs))
+        self.assertTrue(any("reward" in err for err in errs))
+
+    def test_extra_cannot_overwrite_contract_fields(self) -> None:
+        with self.assertRaises(ValueError):
+            self._verdict(passed=False, fault_reason="VALIDATION_FAILED", extra={"pass": True, "reward": 1.0})
 
 
 if __name__ == "__main__":
