@@ -40,6 +40,8 @@ from freepvr_twin.freeusc_sim import (
     evaluate_compute_shader,
 )
 from freepvr_twin.reward import validate_verdict_schema
+from freepvr_twin.arch_profile import OPP_POLICIES, audit_volcanic_stream, load_arch_overlay
+from freepvr_twin.freeusc_isa import words_to_bytes
 
 
 def _run_clean_fixtures() -> dict:
@@ -216,7 +218,16 @@ def main() -> int:
         choices=("volcanic-dxt-48-1536", "volcanic-cxtp-48-1536"),
         default="volcanic-dxt-48-1536",
     )
+    ap.add_argument("--audit-arch", action="store_true", help="Audit shader packets without simulating")
+    ap.add_argument("--arch", choices=("dxt-48-1536", "cxtp-48-1536"), help="Architecture for the audit")
+    ap.add_argument("--overlay", type=Path, action="append", help="Architecture calibration JSON (repeatable)")
+    ap.add_argument("--opp-policy", choices=OPP_POLICIES, help="Audit OPP ranking policy (default: peak)")
     args = ap.parse_args()
+
+    if not args.audit_arch and (args.arch or args.overlay or args.opp_policy):
+        ap.error("--arch, --overlay and --opp-policy require --audit-arch")
+    if args.audit_arch and (args.disasm or args.self_test or args.mesa_proof or args.bench is not None):
+        ap.error("--audit-arch requires a shader input and cannot be combined with other output modes")
 
     if args.self_test:
         return run_self_test()
@@ -226,12 +237,26 @@ def main() -> int:
         return run_bench(args.bench)
 
     words: List[int] = []
+    code_bytes = None
     if args.bin is not None:
-        words = bytes_to_words(args.bin.read_bytes())
+        if args.audit_arch:
+            try:
+                code_bytes = args.bin.read_bytes()
+            except OSError as exc:
+                ap.error(str(exc))
+        else:
+            words = bytes_to_words(args.bin.read_bytes())
     elif args.hex is not None:
-        words = [int(tok, 16) for tok in args.hex.replace(",", " ").split()]
+        try:
+            words = [int(tok, 16) for tok in args.hex.replace(",", " ").split()]
+        except ValueError as exc:
+            if args.audit_arch:
+                ap.error(str(exc))
+            raise
+        if args.audit_arch and (not words or any(word < 0 or word > 0xFFFFFFFF for word in words)):
+            ap.error("--hex requires unsigned 32-bit dwords")
     elif args.fixture is not None:
-        if args.disasm:
+        if args.disasm or args.audit_arch:
             fmap = {
                 "iadd_sg": list(MESA_STAGE_G3B_IADD_SG_WORDS),
                 "fma32": list(MESA_STAGE_G3B_FMA32_WORDS),
@@ -260,6 +285,20 @@ def main() -> int:
     else:
         ap.print_help()
         return 2
+
+    if args.audit_arch:
+        try:
+            overlays = [load_arch_overlay(path) for path in args.overlay or ()]
+            verdict = audit_volcanic_stream(
+                code_bytes if code_bytes is not None else words_to_bytes(words),
+                arch=args.arch or args.target.removeprefix("volcanic-"),
+                overlays=overlays,
+                opp_policy=args.opp_policy or "peak",
+            )
+        except (OSError, ValueError) as exc:
+            ap.error(str(exc))
+        print(json.dumps(verdict, indent=2))
+        return 0 if verdict["pass"] else 1
 
     if args.disasm:
         insts, errs = decode_stream(words)
