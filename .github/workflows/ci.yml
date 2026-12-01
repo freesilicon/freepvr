@@ -5,22 +5,28 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  clean-room-audit:
-    name: Clean-Room & OSS Boundary Audit
+  audit-and-offline-tests:
+    name: Clean-Room Audit & Offline Tests
     runs-on: ubuntu-latest
+    outputs:
+      run_vulkan: ${{ steps.paths.outputs.run_vulkan }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Run clean-room audit (0 violations required)
         run: ./scripts/clean-room-audit.sh
-
-  offline-tests:
-    name: Offline FreeUSC & FreeCS Self-Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
 
       - name: Run Python unittest suite
         run: |
@@ -37,9 +43,73 @@ jobs:
           python3 freepvr-twin/freeusc-sim --self-test
           python3 freepvr-twin/freeusc-sim --mesa-proof
 
+      - name: Determine whether Vulkan & SPIR-V job is needed
+        id: paths
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+
+          event = os.environ.get("EVENT_NAME", "")
+          base_sha = os.environ.get("PR_BASE_SHA", "")
+          head_sha = os.environ.get("PR_HEAD_SHA", "")
+          gh_out = os.environ["GITHUB_OUTPUT"]
+          sha_rx = re.compile(r"^[0-9a-f]{40,64}$")
+
+          vulkan_prefixes = ("probes/", "canary/", "tools/freeusc/")
+          vulkan_exact = {".github/workflows/ci.yml", "scripts/clean-room-audit.sh"}
+
+          def emit(val: bool, reason: str) -> None:
+              flag = "true" if val else "false"
+              with open(gh_out, "a", encoding="utf-8") as f:
+                  f.write(f"run_vulkan={flag}\n")
+              print(f"[ci-paths] run_vulkan={flag} ({reason})")
+
+          if event != "pull_request":
+              emit(True, f"event={event or 'unknown'}")
+              raise SystemExit(0)
+
+          if not (sha_rx.match(base_sha) and sha_rx.match(head_sha)):
+              emit(True, "missing or invalid PR base/head SHA (fail-safe)")
+              raise SystemExit(0)
+
+          try:
+              for sha in (base_sha, head_sha):
+                  subprocess.run(
+                      ["git", "cat-file", "-e", f"{sha}^{{commit}}"],
+                      check=True,
+                      stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL,
+                  )
+              out = subprocess.check_output(
+                  ["git", "diff", "--name-only", "--no-renames", "-z", f"{base_sha}...{head_sha}", "--"],
+              )
+              changed = [p for p in out.decode("utf-8").split("\0") if p]
+          except (OSError, subprocess.CalledProcessError, UnicodeDecodeError) as exc:
+              emit(True, f"diff resolution failed: {exc} (fail-safe)")
+              raise SystemExit(0)
+
+          if not changed:
+              emit(True, "empty or uncertain PR diff (fail-safe)")
+              raise SystemExit(0)
+
+          matched = [p for p in changed if p in vulkan_exact or p.startswith(vulkan_prefixes)]
+          if matched:
+              emit(True, f"matched {len(matched)} path(s): {', '.join(matched[:5])}")
+          else:
+              emit(False, f"0 of {len(changed)} changed file(s) touch Vulkan/SPIR-V/CI paths")
+          PY
+
   build-sweeper-and-spirv:
     name: C11 Sweeper Build & SPIR-V Validation
     runs-on: ubuntu-latest
+    needs: audit-and-offline-tests
+    if: ${{ needs.audit-and-offline-tests.outputs.run_vulkan == 'true' }}
     steps:
       - uses: actions/checkout@v4
 
