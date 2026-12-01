@@ -8,6 +8,7 @@
 #   - Zero vendor C code / proprietary copyright banners
 #   - Zero private host paths, internal org identifiers, or personal PII/emails/serials/MACs
 #   - Required SPDX-License-Identifier headers on all code/scripts/shaders
+#   - Real Vulkan API calls in canary/ and probes/ C/C++ implementation files
 
 set -euo pipefail
 
@@ -99,7 +100,15 @@ pii_patterns = [
     (re.compile(r"\b(?:IMEI|serial)\s*[:=]\s*[A-Za-z0-9]{8,}\b", re.IGNORECASE), "device serial or IMEI"),
 ]
 
-spdx_required_exts = {".py", ".c", ".h", ".sh", ".comp"}
+spdx_required_exts = {".py", ".c", ".h", ".cc", ".cpp", ".hpp", ".sh", ".comp"}
+vulkan_probe_exts = {".c", ".cc", ".cpp"}
+vulkan_probe_roots = {"canary", "probes"}
+vulkan_api_rx = re.compile(
+    r"\b(?:vkCreateInstance|vkQueueSubmit|vkCreateComputePipelines|vkCreateDevice)\b"
+)
+c_comment_or_str_rx = re.compile(
+    r'("(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\')|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)'
+)
 violations = []
 
 
@@ -207,6 +216,27 @@ for rel in rel_paths:
         head = "\n".join(text.splitlines()[:5])
         if "SPDX-License-Identifier: Apache-2.0" not in head:
             violations.append(f"[SPDX] Missing 'SPDX-License-Identifier: Apache-2.0' header in {rel}")
+
+    # 7. Anti-mock guard for Vulkan probes and canaries
+    if (
+        len(parts) >= 2
+        and parts[0] in vulkan_probe_roots
+        and p.suffix.lower() in vulkan_probe_exts
+    ):
+        stem_lower = p.stem.lower()
+        is_unit_test = (
+            stem_lower.endswith("_test")
+            or stem_lower.startswith("test_")
+            or "tests" in parts[1:-1]
+        )
+        if not is_unit_test:
+            code_only = c_comment_or_str_rx.sub(lambda m: m.group(1) or " ", text)
+            if not vulkan_api_rx.search(code_only):
+                violations.append(
+                    f"[ANTI-MOCK] {rel}: C/C++ implementation under {parts[0]}/ must call "
+                    "a real Vulkan API symbol (vkCreateInstance, vkQueueSubmit, "
+                    "vkCreateComputePipelines, or vkCreateDevice)"
+                )
 
 if violations:
     print(f"[audit] FAILED with {len(violations)} violation(s):", file=sys.stderr)
