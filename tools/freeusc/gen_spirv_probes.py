@@ -747,7 +747,7 @@ def main() -> int:
     ap.add_argument(
         "--out-dir",
         type=Path,
-        default=Path(__file__).resolve().parents[2] / "probes" / "spirv",
+        default=None,
         help="Output directory for .comp, .spv, .spvasm, and corpus_manifest.json",
     )
     ap.add_argument("--target-env", default="vulkan1.2", help="Target Vulkan env for glslangValidator & spirv-val")
@@ -756,7 +756,10 @@ def main() -> int:
     ap.add_argument("--self-test", action="store_true", help="Verify all 37 probe specs and parity with probes/spirv/*.comp offline")
     args = ap.parse_args()
 
+    repo_probes_dir = Path(__file__).resolve().parents[2] / "probes" / "spirv"
+
     if args.self_test:
+        parity_dir = args.out_dir if args.out_dir is not None else (repo_probes_dir if repo_probes_dir.is_dir() else None)
         names = [p.name for p in PROBES]
         assert len(names) == 37, f"Expected 37 probes, got {len(names)}"
         assert len(set(names)) == len(names), "Duplicate probe names"
@@ -766,13 +769,19 @@ def main() -> int:
                 assert p.twin_base in name_set, f"Missing twin_base {p.twin_base} for {p.name}"
             assert "local_size_x = 128" in p.glsl, f"Missing 128-wide workgroup in {p.name}"
             assert p.glsl.startswith("#version 460\n// SPDX-License-Identifier: Apache-2.0\n"), p.name
-            comp_file = args.out_dir / f"{p.name}.comp"
-            assert comp_file.exists(), f"Missing {comp_file} (self-test requires the full .comp corpus)"
-            assert comp_file.read_text() == p.glsl, f"GLSL drift in {comp_file}"
-        print(f"[self-test] PASS: {len(PROBES)} paired-twin GLSL probes verified (128-wide, twin graph valid, repo parity OK)")
+            if parity_dir is not None:
+                comp_file = parity_dir / f"{p.name}.comp"
+                assert comp_file.exists(), f"Missing {comp_file} (self-test requires the full .comp corpus)"
+                assert comp_file.read_text() == p.glsl, f"GLSL drift in {comp_file}"
+        mode = "repo parity OK" if parity_dir is not None else "embedded corpus OK"
+        print(f"[self-test] PASS: {len(PROBES)} paired-twin GLSL probes verified (128-wide, twin graph valid, {mode})")
         return 0
 
-    out_dir: Path = args.out_dir
+    out_dir: Path = (
+        args.out_dir
+        if args.out_dir is not None
+        else (repo_probes_dir if repo_probes_dir.is_dir() else Path.cwd() / "probes" / "spirv")
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.emit_glsl_only:

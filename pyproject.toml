@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "freepvr"
+version = "0.2.0"
+description = "Clean-room PowerVR Volcanic GPU ISA & command-stream validators for Pixel 10/11"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+authors = [
+  { name = "FreePVR Contributors" },
+]
+keywords = ["powervr", "volcanic", "vulkan", "spirv", "shader", "compiler"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Compilers",
+  "Topic :: System :: Hardware",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/freesilicon/freepvr"
+Repository = "https://github.com/freesilicon/freepvr"
+Issues = "https://github.com/freesilicon/freepvr/issues"
+
+[project.scripts]
+freecs-validate = "freepvr_twin.cli_freecs:main"
+freeusc-sim = "freepvr_twin.cli_freeusc:main"
+volcanic-bitdiff = "freepvr.freeusc.volcanic_bitdiff:main"
+rgx-sh-parser = "freepvr.freeusc.rgx_sh_parser:main"
+gen-spirv-probes = "freepvr.freeusc.gen_spirv_probes:main"
+freecs-validator = "freepvr.freecs.freecs_packet_validator:main"
+
+[tool.setuptools]
+packages = ["freepvr", "freepvr.freeusc", "freepvr.freecs", "freepvr_twin"]
+
+[tool.setuptools.package-dir]
+freepvr = "freepvr"
+"freepvr.freeusc" = "tools/freeusc"
+"freepvr.freecs" = "tools/freecs"
+freepvr_twin = "freepvr-twin/freepvr_twin"

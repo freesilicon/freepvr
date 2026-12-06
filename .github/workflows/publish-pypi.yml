@@ -1,0 +1,77 @@
+name: Publish PyPI Package
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-verify:
+    name: Build Wheel & Verify Installed CLIs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run clean-room audit & offline unit tests
+        run: |
+          ./scripts/clean-room-audit.sh
+          python3 -m unittest discover -s tests -v
+          python3 -m unittest discover -s freepvr-twin/tests -v
+
+      - name: Build sdist and wheel
+        run: |
+          python3 -m pip install --upgrade pip build
+          python3 -m build --outdir /tmp/freepvr-dist
+
+      - name: Install wheel in isolated venv and smoke-test all 6 CLIs
+        run: |
+          python3 -m venv /tmp/freepvr-venv
+          /tmp/freepvr-venv/bin/python -m pip install /tmp/freepvr-dist/freepvr-*.whl
+          (
+            cd /tmp
+            /tmp/freepvr-venv/bin/python -c "import freepvr, freepvr_twin; assert freepvr.__version__ == '0.2.0'"
+            /tmp/freepvr-venv/bin/freecs-validate --self-test
+            /tmp/freepvr-venv/bin/freeusc-sim --self-test
+            /tmp/freepvr-venv/bin/freeusc-sim --mesa-proof
+            /tmp/freepvr-venv/bin/volcanic-bitdiff --self-test
+            /tmp/freepvr-venv/bin/rgx-sh-parser --self-test
+            /tmp/freepvr-venv/bin/gen-spirv-probes --self-test
+            /tmp/freepvr-venv/bin/freecs-validator --self-test
+          )
+
+      - name: Stage distributions artifact
+        run: |
+          mkdir -p dist
+          cp /tmp/freepvr-dist/* dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pypi-distributions
+          path: dist/
+
+  publish-pypi:
+    name: Publish to PyPI via Trusted Publishing
+    needs: build-and-verify
+    if: github.event_name == 'release'
+    environment: pypi
+    permissions:
+      id-token: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pypi-distributions
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@release/v1

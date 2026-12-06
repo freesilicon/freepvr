@@ -57,6 +57,16 @@ python3 tools/freeusc/gen_spirv_probes.py --self-test
 python3 tools/freecs/freecs_packet_validator.py --self-test
 ```
 
+### Install via PyPI
+
+Once published, install the pure-Python offline validators and CLI tools directly with:
+
+```bash
+pip install freepvr
+```
+
+Exposed CLI commands: `freecs-validate`, `freeusc-sim`, `volcanic-bitdiff`, `rgx-sh-parser`, `gen-spirv-probes`, and `freecs-validator`.
+
 ### Optional: Compile SPIR-V Probes & On-Device Sweeper
 
 Binary `.spv` files are intentionally **not committed** to this repository; only the 37 human-readable GLSL `.comp` sources are tracked under [`probes/spirv/`](probes/spirv/). To regenerate and validate all 37 SPIR-V 1.5 (`vulkan1.2`) binaries locally (requires `glslangValidator` and `spirv-val`):
