@@ -1,0 +1,124 @@
+name: Bug / Game Compatibility Report
+description: Report game, emulator, or app compatibility and bugs using FreePVR on unrooted Android.
+title: "[Compat]: "
+labels: ["compatibility", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for testing **FreePVR** on Pixel 10 / 11 PowerVR Volcanic hardware.
+        Please fill in the structured fields below so compatibility reports can be triaged accurately.
+        **Clean-room policy:** Do **not** attach copyrighted game files/ROMs, vendor driver binaries (`.so`/`.fw`), or personal identifiers.
+
+  - type: dropdown
+    id: device_model
+    attributes:
+      label: Device model
+      description: Select the hardware model tested.
+      options:
+        - Pixel 10
+        - Pixel 10 Pro
+        - Pixel 10 Pro XL
+        - Pixel 10 Pro Fold
+        - Pixel 11
+        - Pixel 11 Pro
+        - Pixel 11 Pro XL
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: android_build
+    attributes:
+      label: Android version & exact Build ID
+      description: "Find this on your phone at Settings > About phone > Android version & Build number."
+      placeholder: "e.g. Android 17, CP3A.261005.005"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: app_emulator
+    attributes:
+      label: App / Emulator
+      description: Select the app, emulator, or runtime tested.
+      options:
+        - Dolphin
+        - Winlator / Winlator Cmod
+        - GameHub
+        - Termux / llama.cpp
+        - Switch emulator
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: Exact App / Emulator version
+      description: Include exact build number and any relevant wrapper version (e.g. DXVK / WineD3D / Box64).
+      placeholder: "e.g. Winlator Cmod v13.1.1 (Box64 0.3.7), Dolphin 2609-358, GameHub 6.3.2"
+    validations:
+      required: true
+
+  - type: input
+    id: freepvr_release
+    attributes:
+      label: FreePVR release tag
+      description: Exact release tag downloaded from freesilicon/mesa releases.
+      placeholder: "freepvr-android-7a070749"
+    validations:
+      required: true
+
+  - type: input
+    id: workload_name
+    attributes:
+      label: Game / Workload name
+      description: Exact game title, benchmark, or model name tested.
+      placeholder: "e.g. AIO Graphics Test v2.3.1 (--cube dx11), qwen2.5-0.5b-instruct-q4_0.gguf"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      description: Overall outcome using FreePVR.
+      options:
+        - Works great
+        - Works with minor glitches
+        - Visual corruption
+        - Crash / Black screen
+        - Failed to load driver
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro_steps
+    attributes:
+      label: Steps to reproduce & settings
+      description: List graphics backend/API, resolution, VSync/FPS cap, shader cache state, and steps to reproduce (plus observed FPS / power / stock driver comparison if available).
+      placeholder: |
+        1. Install freepvr-volcanic-android-arm64-7a070749.adpkg.zip and clear shader cache.
+        2. Configure backend/wrapper (Vulkan / DXVK / WineD3D / Zink) and resolution.
+        3. Launch workload and describe what happens vs. stock system driver.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs_or_screenshots
+    attributes:
+      label: Logcat output or screenshot / recording
+      description: Paste relevant filtered logcat lines (e.g. Vulkan/Mesa/DXVK/gamescope errors) and/or drag-and-drop screenshots or a short screen recording below.
+      placeholder: "Paste logcat snippet or attach PNG/MP4 screenshot here..."
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: evidence_checklist
+    attributes:
+      label: Required triage evidence
+      options:
+        - label: I attached a screenshot/recording or pasted relevant logcat output above (with no vendor binaries, copyrighted ROMs, or personal info).
+          required: true
+        - label: I confirmed FreePVR was active (adapter reports FreePVR — FreeSilicon.org) and cleared the app's shader cache after updating.
+          required: false

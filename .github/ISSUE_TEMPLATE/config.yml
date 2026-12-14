@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Download Latest FreePVR Android Release (freepvr-android-7a070749)
+    url: https://github.com/freesilicon/mesa/releases/tag/freepvr-android-7a070749
+    about: Grab the signed CI .adpkg.zip (Dolphin / Winlator / GameHub), Termux .tar.gz, and SHA256SUMS.txt.
+  - name: Non-Root Install & Rollback Guide
+    url: https://github.com/freesilicon/freepvr/blob/main/docs/NON_ROOT_INSTALL.md
+    about: Step-by-step unrooted Android setup and 1-minute rollback to the stock PowerVR driver.
