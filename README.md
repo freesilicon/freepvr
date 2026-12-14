@@ -6,7 +6,32 @@
 
 **Clean-room PowerVR Volcanic GPU ISA specifications (`FreeUSC`), command-stream specs (`FreeCS`), offline shader/packet validators (`freepvr-twin`), and differential SPIR-V probe tooling for Google Pixel 10 (`DXT-48-1536`, `BVNC 71.2.2448.1212`) and Pixel 11 (`CXTP-48-1536 MC1`).**
 
-FreePVR supplies the clean-room hardware specifications and offline validators powering [`freesilicon/mesa`](https://github.com/freesilicon/mesa) and [`freesilicon/linux-omamobile`](https://github.com/freesilicon/linux-omamobile), while staying clean and ready for upstream **Mesa (`pvr` / `pco` / `csbgen`)** and **Linux (`drm/imagination`)**.
+FreePVR supplies the clean-room hardware specifications and offline validators powering [`freesilicon/mesa`](https://github.com/freesilicon/mesa) and [`freesilicon/linux`](https://github.com/freesilicon/linux), while staying clean and ready for upstream **Mesa (`pvr` / `pco` / `csbgen`)** and **Linux (`drm/imagination`)**.
+
+---
+
+## Non-Root Android Downloads & Living Compatibility Matrix
+
+Run FreePVR on **unrooted Android 15/16/17+ (API 35+, 16 KiB page-aligned)** Pixel 10 (`DXT-48-1536`) and Pixel 11 (`CXTP-48-1536`) devices with no bootloader unlock, no root, and a 1-minute rollback to the stock system driver:
+
+[![Download Latest Release: freepvr-android-7a070749](https://img.shields.io/badge/Download-freepvr--android--7a070749-2563EB?style=for-the-badge)](https://github.com/freesilicon/mesa/releases/tag/freepvr-android-7a070749)
+[![Non-Root Install & Rollback Guide](https://img.shields.io/badge/Guide-1--Min%20Install%20%26%20Rollback-059669?style=for-the-badge)](docs/NON_ROOT_INSTALL.md)
+[![Report a Game / App](https://img.shields.io/badge/Report%20a%20Game%20%2F%20App-Open%20Compat%20Form-D97706?style=for-the-badge)](https://github.com/freesilicon/freepvr/issues/new?template=game-app-report.yml)
+
+- **Latest Prerelease:** [`freepvr-android-7a070749`](https://github.com/freesilicon/mesa/releases/tag/freepvr-android-7a070749) (`.adpkg.zip` for Dolphin / Winlator Cmod / GameHub, `.tar.gz` for Termux `aarch64`, plus `SHA256SUMS.txt` from CI run [`49187962442`](https://github.com/freesilicon/mesa/actions/runs/49187962442)).
+- **Setup & Safe Rollback:** See [`docs/NON_ROOT_INSTALL.md`](docs/NON_ROOT_INSTALL.md) for checksum verification, per-app installation, and 1-minute rollback to the stock PowerVR DDK.
+- **Contribute Test Results:** Click **[Report a Game / App](https://github.com/freesilicon/freepvr/issues/new?template=game-app-report.yml)** to submit structured compatibility reports with logcat or screenshots.
+
+### Verified Core Compatibility Matrix
+
+| App / Workload | Device | Android Build / DDK | FreePVR Tag | Status | Verified Result & Notes |
+| --- | --- | --- | --- | --- | --- |
+| **Dolphin `2609-358`** *(Vulkan, `2404×1080`)* | Pixel 11 Pro XL (`CXTP-48-1536 MC1`) | Android 16 / Stock PowerVR DDK | `freepvr-android-5b277d59` *(carried in `7a070749`)* | Verified | Sustained `4 × 305s` ABBA (`59,880` frames): **49.067 vs 48.786 FPS**, **-34.5% missed frames** (`213.5` vs `326.0`), static UI SSIM `0.9944–0.999992`, `0` faults. |
+| **Winlator Cmod `v13.1.1`** *(`AIO-Graphics-Test v2.3.1 --cube vk`, `500×500`)* | Pixel 10 Pro Fold (`DXT-48-1536`, unrooted) | Android 17 `CP3A.261005.005` / DDK `25.3@6908880` | `0f13030b` *(carried in `7a070749`)* | Verified | Sustained `4 × 305s` unplugged ABBA: **2,022.94 vs 2,033.98 FPS** (`-0.54%` parity), **-8.75% power** (`5.234` vs `5.736 W`), **-8.25% gross / -9.75% net mJ/f**, **-3 to -4 °C GPU peak** (`53` vs `56–57 °C`), `0` faults. Tear-free paired SSIM **`0.9698`** (`≥ 0.95`; caveat: standalone Winlator DXVK `1.10.x` and Zink GL `3.3+` still await `geometryShader`). |
+| **GameHub `6.3.2` DXVK D3D11 + Dear ImGui** *(`AIO-Graphics-Test v2.3.1`, `GAMESCOPE_DRIVER_PATH`)* | Pixel 10 Pro Fold (`DXT-48-1536`, unrooted) | Android 17 `CP3A.261005.005` / DDK `25.3@6908880` | `freepvr-android-7a070749` | Verified *(single-run)* | Live DXVK D3D11 + full Dear ImGui shell (`1172×689` AHB passthrough): **59.86 FPS** (`60 FPS` VSync-locked, `LaunchValidationTrace=Passed`, `0` stubs/faults; `--cube dx11` **59.89 FPS** @ `1.3–1.7 W`, `--cube vk` **60.02 FPS**). |
+| **Termux `llama.cpp` Vulkan** *(`qwen2.5-0.5b-instruct-q4_0.gguf`, `-ngl 99 -fa 0`)* | Pixel 11 Pro XL (`CXTP-48-1536 MC1`, non-root) | Android 16 / `VK_ICD_FILENAMES` | `6ee2aa53` *(carried in `7a070749`)* | Verified | `llama-cli`: **29.5 pp / 10.2 tg t/s** coherent output (`llama-bench`: `pp128 = 4.67`, `tg32 = 9.95 t/s`; `test-backend-ops` `MUL_MAT q4_0`: `106/106` PASS, `0` faults). |
+| **Switch Emulators** *(Vulkan `.adpkg.zip`)* | Pixel 10 / Pixel 11 (unrooted) | Android 15–17 (API 35+) | `freepvr-android-7a070749` | Community Testing Needed | Drop-in `.adpkg.zip` ready for testing; file results via the [Bug / Game Compatibility Report form](https://github.com/freesilicon/freepvr/issues/new?template=game-app-report.yml). |
+| **Additional Direct3D 9 / 10 / 11 PC Titles** *(GameHub / Winlator)* | Pixel 10 / Pixel 11 (unrooted) | Android 15–17 (API 35+) | `freepvr-android-7a070749` | Community Testing Needed | GameHub DXVK D3D11 and Winlator WineD3D/Zink are ready for broader game tests (standalone Winlator DXVK `1.10.x` awaits `geometryShader`); attach logcat/screenshots when reporting. |
 
 ---
 
@@ -14,7 +39,7 @@ FreePVR supplies the clean-room hardware specifications and offline validators p
 
 | Silicon | Verified Clean-Room Outcome | Downstream Consumer |
 | --- | --- | --- |
-| **Pixel 10 (`DXT-48-1536`, Tensor G5)** | Clean-room Volcanic Vulkan compute (`FP16`, paired `F16X2` MMA, wait-fence scoreboard, matvec) delivers **zero-env `151.22 t/s` prefill / `15.12 t/s` decode** (`0/0` faults) on `llama.cpp` — **beating Google stock Android 17 `DDX 25.3` (`14.89 t/s`)** — alongside GPU-accelerated `Hyprland`/Zink bring-up and 3-bus memory-fabric OPP (`3.66x` decode lift). | [`freesilicon/mesa`](https://github.com/freesilicon/mesa) (`#1`, `#2`), [`freesilicon/linux-omamobile`](https://github.com/freesilicon/linux-omamobile) (`#1`, `#2`, `#3`) |
+| **Pixel 10 (`DXT-48-1536`, Tensor G5)** | Clean-room Volcanic Vulkan compute (`FP16`, paired `F16X2` MMA, wait-fence scoreboard, matvec) delivers **zero-env `151.22 t/s` prefill / `15.12 t/s` decode** (`0/0` faults) on `llama.cpp` — **beating Google stock Android 17 `DDX 25.3` (`14.89 t/s`)** — alongside GPU-accelerated `Hyprland`/Zink bring-up and 3-bus memory-fabric OPP (`3.66x` decode lift). | [`freesilicon/mesa`](https://github.com/freesilicon/mesa) (`#1`, `#2`), [`freesilicon/linux`](https://github.com/freesilicon/linux) (`#1`, `#2`, `#3`) |
 | **Pixel 11 (`CXTP-48-1536 MC1`, Tensor G6)** | Non-root stock hardware calibration measured **`50.66 GB/s`** memory bandwidth (`74.5%` peak), **`3,197 GFLOPs` FP16** (`4.6x` faster than `INT8`), and `1,286 MHz` OPP; `freepvr-twin` now ships `DXT`/`CXTP` architecture profiles, static scoreboard audits, and OPP/precision analysis (`#18`). | [`freepvr-twin/`](freepvr-twin/), [`freesilicon/freesched`](https://github.com/freesilicon/freesched) |
 
 ---
@@ -110,7 +135,11 @@ All 13 hardware interface gaps needed for Volcanic Phase 4 bring-up are closed i
 ├── CONTRIBUTING.md                          # Clean-room rules & contributor workflow
 ├── LICENSE                                  # Apache-2.0
 ├── README.md
-├── .github/workflows/ci.yml                 # Clean-room audit, offline tests, C11 & SPIR-V validation
+├── .github/
+│   ├── ISSUE_TEMPLATE/                      # Structured Bug / Game Compatibility Report form & config
+│   └── workflows/ci.yml                     # Clean-room audit, offline tests, C11 & SPIR-V validation
+├── docs/
+│   └── NON_ROOT_INSTALL.md                  # Unrooted Android install & 1-minute rollback guide
 ├── freepvr-twin/                            # Offline Volcanic CSB/FW-ABI, MMUv4, 128-lane USC & DXT/CXTP validators
 ├── probes/
 │   ├── CAPTURE-MANIFEST.md                  # On-device VK_KHR_pipeline_binary capture runbook
