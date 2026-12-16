@@ -20,12 +20,16 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "freepvr-twin"))
 sys.path.insert(0, str(REPO_ROOT / "tools" / "freeusc"))
 sys.path.insert(0, str(REPO_ROOT / "tools" / "freecs"))
 
+from freepvr_twin.freeusc_isa import decode_stream  # noqa: E402
 import freecs_packet_validator as freecs  # noqa: E402
+import gen_graphics_probes as ggp  # noqa: E402
 import gen_spirv_probes as gsp  # noqa: E402
 import rgx_sh_parser as rgx  # noqa: E402
+import verify_blackbox_probes as vbb  # noqa: E402
 import volcanic_bitdiff as vbd  # noqa: E402
 
 
@@ -89,13 +93,13 @@ NEW_SUBGROUP_PROBES = {
 
 
 class TestProbeCorpus(unittest.TestCase):
-    def test_probe_corpus_37_glsl_sources_and_manifest_parity(self) -> None:
+    def test_probe_corpus_56_glsl_sources_and_manifest_parity(self) -> None:
         spirv_dir = REPO_ROOT / "probes" / "spirv"
         manifest = json.loads((spirv_dir / "corpus_manifest.json").read_text())
 
-        self.assertEqual(manifest["probe_count"], 37)
-        self.assertEqual(len(manifest["probes"]), 37)
-        self.assertEqual(len(gsp.PROBES), 37)
+        self.assertEqual(manifest["probe_count"], 56)
+        self.assertEqual(len(manifest["probes"]), 56)
+        self.assertEqual(len(gsp.PROBES), 56)
         self.assertEqual(manifest["workgroup_size"], [128, 1, 1])
 
         # Ensure zero compiled .spv binary blobs exist in probes/spirv/
@@ -178,6 +182,101 @@ class TestFreeCsValidator(unittest.TestCase):
         self.assertEqual(packed["state_word0"], 0xDEF0_1235)
         self.assertEqual(freecs.unpack_pbe_state_va(packed["state_word0"], packed["state_word1_addr_bits"]), va)
         self.assertEqual(freecs.decode_texstate_sample_count(3 << 6), 8)
+
+
+class TestBlackBoxGraphicsAndVerifier(unittest.TestCase):
+    def test_graphics_corpus_and_state_twins_manifest_parity(self) -> None:
+        gfx_dir = REPO_ROOT / "probes" / "graphics"
+        manifest = json.loads((gfx_dir / "graphics_corpus_manifest.json").read_text())
+
+        self.assertEqual(manifest["shader_pair_count"], 14)
+        self.assertEqual(len(manifest["shader_pairs"]), 14)
+        self.assertEqual(len(ggp.GRAPHICS_PROBES), 14)
+        self.assertEqual(manifest["state_twin_count"], 12)
+        self.assertEqual(len(manifest["state_twins"]), 12)
+        self.assertEqual(len(ggp.STATE_TWINS), 12)
+        self.assertEqual(list(gfx_dir.glob("*.spv")), [])
+
+        self.assertEqual([item["name"] for item in manifest["shader_pairs"]], [p.name for p in ggp.GRAPHICS_PROBES])
+        self.assertEqual([item["name"] for item in manifest["state_twins"]], [s.name for s in ggp.STATE_TWINS])
+
+        for spec in ggp.GRAPHICS_PROBES:
+            vert = gfx_dir / f"{spec.name}.vert"
+            frag = gfx_dir / f"{spec.name}.frag"
+            self.assertEqual(vert.read_text(), spec.vert_glsl)
+            self.assertEqual(frag.read_text(), spec.frag_glsl)
+
+    def test_verify_blackbox_probes_self_test(self) -> None:
+        self.assertEqual(vbb.run_self_test(), 0)
+
+    def test_freeusc_isa_decodes_blackbox_graphics_and_ap_vectors(self) -> None:
+        # Clean-room observed instruction vectors from VK_KHR_pipeline_binary probes on CXTP-48-1536:
+        # EMI uvsw.write + ITR linear + SMP + PSB_WR + PSB_RD + AP + DOT8 + CTRL.END
+        words = [
+            0x8144443A,                          # EMI op=14
+            0x2011188C, 0xA1000090,              # ITR mode=0 cnt=4
+            0xB388303E,                          # SMP dmn=1 lodm=3
+            0x8012686A,                          # PSB_WR pout=0 mode=1
+            0x8020226C,                          # PSB_RD pout=0 d=r4
+            0x00AC2668, 0x8000008C,              # AP op=0 (28_subgroup_add_128)
+            0x028E0258, 0xCC008060,              # DOT8 sm=0 (52_dot8_u8_pack)
+            0x8000031C,                          # CTRL.END
+        ]
+        insts, errs = decode_stream(words)
+        self.assertEqual(errs, [])
+        self.assertEqual([i.family for i in insts], ["EMI", "ITR", "SMP", "PSB_WR", "PSB_RD", "AP", "DOT8", "CTRL"])
+        self.assertIn("AP op=0", insts[5].format_asm())
+        self.assertIn("DOT8 sm=0", insts[6].format_asm())
+
+    def test_vk_blackbox_verify_c_selftest(self) -> None:
+        cc = shutil.which("cc") or shutil.which("gcc")
+        if cc is None:
+            self.skipTest("C compiler not installed")
+        with tempfile.TemporaryDirectory(prefix="freepvr_bb_c_") as td:
+            exe = Path(td) / "bb_selftest"
+            subprocess.run(
+                [
+                    cc,
+                    "-std=c11",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-DFREEPVR_BLACKBOX_SELFTEST",
+                    "-o",
+                    str(exe),
+                    str(REPO_ROOT / "probes" / "vk_blackbox_verify.c"),
+                    "-lm",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            res = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
+            self.assertIn("PASS", res.stdout)
+
+    def test_graphics_and_new_compute_spirv_validate(self) -> None:
+        if shutil.which("glslangValidator") is None or shutil.which("spirv-val") is None:
+            self.skipTest("glslangValidator/spirv-val not installed")
+        with tempfile.TemporaryDirectory(prefix="freepvr_new_spv_") as td:
+            out = Path(td)
+            spirv_dir = REPO_ROOT / "probes" / "spirv"
+            for name in ("34_af32_rcp", "42_mov_pck_unpck_unorm8", "50_dma_membarrier", "51_sr_wgid_xyz", "52_dot8_u8_pack"):
+                spv = out / f"{name}.spv"
+                subprocess.run(
+                    ["glslangValidator", "-V", "--target-env", "vulkan1.2", "-o", str(spv), str(spirv_dir / f"{name}.comp")],
+                    check=True, capture_output=True, text=True,
+                )
+                subprocess.run(["spirv-val", "--target-env", "vulkan1.2", str(spv)], check=True, capture_output=True, text=True)
+            gfx_dir = REPO_ROOT / "probes" / "graphics"
+            for name in ("g00_min_vs_fs", "g05_fs_tex_sample2d", "g11_fs_subpass_psb_rd", "g13_vs_vtx_attrib"):
+                for ext in ("vert", "frag"):
+                    spv = out / f"{name}.{ext}.spv"
+                    subprocess.run(
+                        ["glslangValidator", "-V", "--target-env", "vulkan1.2", "-o", str(spv), str(gfx_dir / f"{name}.{ext}")],
+                        check=True, capture_output=True, text=True,
+                    )
+                    subprocess.run(["spirv-val", "--target-env", "vulkan1.2", str(spv)], check=True, capture_output=True, text=True)
 
 
 if __name__ == "__main__":

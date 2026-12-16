@@ -10,16 +10,18 @@
 |---|---|
 | `[V-BIN]` | Bit-exact field/operand/table encoding verified directly against the Volcanic instruction encoder & compiler lowering tables. |
 | `[V-ROUNDTRIP]` | Cross-checked against `1,378` shipping `DXT-48-1536` (`71.2.2448.1212`) shader binaries (`30,495` decoded instructions, `0` invalid opcodes). |
+| `[V-PROBE]` | Independently observed and isolated via public Khronos Vulkan black-box differential GLSL/SPIR-V probes (`VK_KHR_pipeline_binary`) on stock Pixel 11 `CXTP-48-1536 MC1` (`26.1@6967606`, `proof/kodiak-blackbox-verification/PROOF.md`). |
+| `[V-HW]` | Verified by live GPU execution (`vkQueueSubmit`) and host readback (`18 PASS / 0 FAIL / 0 SKIP`, `probes/vk_blackbox_verify.c`). |
 | `[OPEN]` | Exact bit positions and legal value ranges are known `[V-BIN]`, while specific semantic sub-enum labels await live compiler bitdiff confirmation (non-blocking for Phase 4 minimal compute/graphics). |
 
 ## Gap Closure Scorecard
 
 | Gap / Requirement | Status | Summary |
 |---|---|---|
-| `[GAP-ISA-2]` Main ALU, Bitwise & Pack/Unpack Opcodes | **CLOSED** `[V-BIN]` `[V-ROUNDTRIP]` | Full bitmaps & encodings for `ISA_FOP` (`0`), `ISA_DOT8` (`1`), `ISA_INT` (`2`), `ISA_BIT` (`3` — dual `0x38` & `0x06` encodings + Truth-Table LUT), `ISA_MOV` (`4` — full 18-format `PCK`/`UNPCK` table + `LDMOV`/`STMOV` + indexing), `ISA_AF32` (`13`). |
-| `[GAP-ISA-5]` Backend `LD`/`ST`/`ATOMIC`/`SMP`/`ITR`/`UVSW`/`PSB` | **CLOSED** `[V-BIN]` `[V-ROUNDTRIP]` | Full bitmaps & encodings for `ISA_DMA` (`6` — `LD`/`ST`/`ATOM32`/`ATOM64` all 11 `atomop`s / `IDF` / `MEMBARRIER` / cache & persistence), `ISA_SMP` (`12`), `ISA_TAP` (`16`), `ISA_ITR` (`5`), `ISA_EMI` (`7` — `UVSW` / `TESSW` / `ISPFEEDBACK` / `ISPREAD`), `ISA_PSB_WR` (`9`), `ISA_PSB_RD` (`10`). |
-| 40-bit / 64-bit Global BDA Addressing | **CLOSED** `[V-BIN]` `[V-ROUNDTRIP]` | 64-bit base register pair `(reg_lo, reg_lo+1)` in `DMA.ADDR_BASE` (`SH` enforces 2-reg even alignment) + dynamic offset (`ADDR_MEMOFFSET`) + `SLOT` index + byte-count burst (`op54`) + flat-address high-word tagging. |
-| 128-Wide Subgroup Ops & Silicon Quirks | **CLOSED** `[V-BIN]` | Hardware `SLOT` (`sl0..sl15`, bank 2) cross-lane broadcast register file + `sr14` (`inst_num` `0..127`) lowering for `Ballot`/`Broadcast`/`Shuffle`/`ScanReduce`; active Volcanic BRNs (`71823`, `71237`, `73233`, `74247`, `68994`, `76829`) catalogued; Rogue BRNs `65104`/`69700`/`74812`/`77899` confirmed absent. |
+| `[GAP-ISA-2]` Main ALU, Bitwise & Pack/Unpack Opcodes | **CLOSED** `[V-BIN]` `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` | Full bitmaps & encodings for `ISA_FOP` (`0`), `ISA_DOT8` (`1`), `ISA_INT` (`2`), `ISA_BIT` (`3` — dual `0x38` & `0x06` encodings + Truth-Table LUT), `ISA_MOV` (`4` — full 18-format `PCK`/`UNPCK` table + `LDMOV`/`STMOV` + indexing), `ISA_AF32` (`13`). All emitted families verified via `[V-PROBE]` & `[V-HW]`. |
+| `[GAP-ISA-5]` Backend `LD`/`ST`/`ATOMIC`/`SMP`/`ITR`/`UVSW`/`PSB` | **CLOSED** `[V-BIN]` `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` | Full bitmaps & encodings for `ISA_DMA` (`6` — `LD`/`ST`/`ATOM32`/`ATOM64` all 11 `atomop`s / `IDF` / `MEMBARRIER` / cache & persistence), `ISA_SMP` (`12`), `ISA_TAP` (`16`), `ISA_ITR` (`5`), `ISA_EMI` (`7` — `UVSW` / `TESSW` / `ISPFEEDBACK` / `ISPREAD`), `ISA_PSB_WR` (`9`), `ISA_PSB_RD` (`10`). All emitted backend ops verified live via `[V-PROBE]` & `[V-HW]`. |
+| 40-bit / 64-bit Global BDA Addressing | **CLOSED** `[V-BIN]` `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` | 64-bit base register pair `(reg_lo, reg_lo+1)` in `DMA.ADDR_BASE` (`SH` enforces 2-reg even alignment) + dynamic offset (`ADDR_MEMOFFSET`) + `SLOT` index + byte-count burst (`op54`) + flat-address high-word tagging. Verified live u32/u64 bit-exact via `hw_compute_dma_atomics_bda`. |
+| 128-Wide Subgroup Ops & Silicon Quirks | **CLOSED** `[V-BIN]` `[V-PROBE]` `[V-HW]` | Hardware `SLOT` (`sl0..sl15`, bank 2) cross-lane broadcast register file + `sr14` (`inst_num` `0..127`) lowering for `Ballot`/`Broadcast`/`Shuffle`/`ScanReduce`; active Volcanic BRNs (`71823`, `71237`, `73233`, `74247`, `68994`, `76829`) catalogued; Rogue BRNs `65104`/`69700`/`74812`/`77899` confirmed absent. Verified live in `hw_compute_subgroup_128`. |
 
 ---
 
@@ -56,7 +58,7 @@
 
 ## 1. Main ALU Execution Families (`[GAP-ISA-2]`)
 
-### 1.1 `ISA_FOP` — Floating-Point ALU (F32 & Packed F16x2) `[V-BIN]` `[V-ROUNDTRIP]`
+### 1.1 `ISA_FOP` — Floating-Point ALU (F32 & Packed F16x2) `[V-BIN]` `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]`
 
 - **Family ID:** `0` | **Prefix:** `W0[0] = 1` (occupies all 64 odd `W0[6:0]` codes) | **Length:** `1–3` dwords
 - **Default Words (for elision):** `W1 = 0x00400808`, `W2 = 0x00000400`
@@ -86,17 +88,17 @@
 #### `ISA_FOP` Opcode Table (`+0x64`, raw 4-bit value across `w0[7], w0[13], w0[17], w1[30]`)
 | Canonical `op` | Raw Bits `(w0[7],w0[13],w0[17],w1[30])` | Clean-Room Mnemonic | Semantics & Operands | `rgx.sh` Count | Prov |
 |---:|---:|---|---|---:|---|
-| `0` | `0x0` (`0000`) | `fmad` / `fma` | `dst0 = src0 * src1 + src2` (F32 or F16x2) | `356` | `[V-ROUNDTRIP]` |
-| `1` | `0x1` (`0001`) | `fmul` | `dst0 = src0 * src1` (also `IR 0x0a`/`0x20`) | `582` | `[V-ROUNDTRIP]` |
-| `2` | `0x2` (`0010`) | `fadd` | `dst0 = src0 + src1` (also `IR 0x1e`; sub via `src1.neg`) | `880` | `[V-ROUNDTRIP]` |
-| `3` | `0x3` (`0011`) | `fdsx_fine` / `fop3` | Inline FOP from `IR 0x4c` (`DSX_FINE` / coarse-fine derivative) | `0` | `[V-BIN]` `[OPEN]` |
-| `4` | `0x8` (`1000`) | `fdsy_fine` / `fop4` | Inline FOP from `IR 0x4d` (`DSY_FINE`) | `0` | `[V-BIN]` `[OPEN]` |
-| `5` | `0x9` (`1001`) | `fop5` | Inline FOP from `IR 0x4e` | `0` | `[V-BIN]` `[OPEN]` |
-| `6` | `0xa` (`1010`) | `fop6` | Inline FOP from `IR 0x4f` | `0` | `[V-BIN]` `[OPEN]` |
-| `7` | `0xb` (`1011`) | `fmovc_pred` / `fmin_max` | Predicated select (`ConvertMOVC_PREDToUscasm`) & `FOP_OP=6` (`fmin`/`fmax`/`fsel`) | `184` | `[V-ROUNDTRIP]` |
-| `8` | `0x4` (`0100`) | `fmov` / `fbyp` / `fsat01` / `fpck_f16` | `dst0 = mod(src0)` (also `MOVPRED`, `FSAT01` with `sat=1`, maskable F16 pack, and `SLOT` cross-lane writes!) | `6,803` | `[V-ROUNDTRIP]` |
-| `9` | `0x5` (`0101`) | `fcomp` / `ftst` | Floating-point compare writing predicate `p0` (`ConvertFCOMPToUseasm`, `tst_type` from `0x313e8=[4,5,1,7,6,0,2,3]`) | `168` | `[V-ROUNDTRIP]` |
-| `10` | `0x6` (`0110`) | `fmovc` / `fmin` / `fmax` | Conditional move / min / max using `tst_type` & `cmp_mode` (`0x2d5b0=[2,3,0,1]`) | `352` | `[V-ROUNDTRIP]` |
+| `0` | `0x0` (`0000`) | `fmad` / `fma` | `dst0 = src0 * src1 + src2` (F32 or F16x2) | `356` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
+| `1` | `0x1` (`0001`) | `fmul` | `dst0 = src0 * src1` (also `IR 0x0a`/`0x20`) | `582` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
+| `2` | `0x2` (`0010`) | `fadd` | `dst0 = src0 + src1` (also `IR 0x1e`; sub via `src1.neg`) | `880` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
+| `3` | `0x3` (`0011`) | `fdsx_fine` / `fop3` | Inline FOP from `IR 0x4c` (`DSX_FINE` / coarse-fine derivative; `4` emitted by `dFdx` in `g04_fs_derivatives`) | `0` | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
+| `4` | `0x8` (`1000`) | `fdsy_fine` / `fop4` | Inline FOP from `IR 0x4d` (`DSY_FINE`; `4` emitted by `dFdy` in `g04_fs_derivatives`) | `0` | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
+| `5` | `0x9` (`1001`) | `fop5` | Inline FOP from `IR 0x4e` (`3` observed in `27_subgroup_ballot_128` / `32_subgroup_ballot_alt_128`) | `0` | `[V-BIN]` `[V-PROBE]` `[OPEN]` |
+| `6` | `0xa` (`1010`) | `fop6` | Inline FOP from `IR 0x4f` (`2` observed in `27_subgroup_ballot_128` / `32_subgroup_ballot_alt_128`) | `0` | `[V-BIN]` `[V-PROBE]` `[OPEN]` |
+| `7` | `0xb` (`1011`) | `fmovc_pred` / `fmin_max` | Predicated select (`ConvertMOVC_PREDToUscasm`) & `FOP_OP=6` (`fmin`/`fmax`/`fsel`) | `184` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
+| `8` | `0x4` (`0100`) | `fmov` / `fbyp` / `fsat01` / `fpck_f16` | `dst0 = mod(src0)` (also `MOVPRED`, `FSAT01` with `sat=1`, maskable F16 pack, and `SLOT` cross-lane writes!) | `6,803` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
+| `9` | `0x5` (`0101`) | `fcomp` / `ftst` | Floating-point compare writing predicate `p0` (`ConvertFCOMPToUseasm`, `tst_type` from `0x313e8=[4,5,1,7,6,0,2,3]`) | `168` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
+| `10` | `0x6` (`0110`) | `fmovc` / `fmin` / `fmax` | Conditional move / min / max using `tst_type` & `cmp_mode` (`0x2d5b0=[2,3,0,1]`) | `352` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
 | `11` | `0x7` (`0111`) | `ffrc` / `fround` | Fractional / floor / round (`IR 0x22`, `FOP_OP=5`) | `48` | `[V-ROUNDTRIP]` |
 
 - **Compare `tst_type` (`+0x68`) Mapping (`ConvertFCOMPToUseasm` table `0x313e8`):** Maps standard float compare tests (`EQ`, `GT`, `GTE`, `LT`, `LTE`, `NEQ`, `ORD`, `UNORD` / zero-tests) via `[4, 5, 1, 7, 6, 0, 2, 3]` (`4 = true/EQ`, `5 = NEQ`, `1 = LT`, `7 = LTE`, `6 = GT`, `0 = GTE/false`, `2/3 = ordered/unordered`; verify exact polarity of `2`/`3` via bitdiff `[OPEN]`).
@@ -112,7 +114,7 @@
 
 ---
 
-### 1.2 `ISA_AF32` — Floating-Point Transcendental Unit `[V-BIN]`
+### 1.2 `ISA_AF32` — Floating-Point Transcendental Unit `[V-BIN]` `[V-PROBE]` `[V-HW]`
 
 - **Family ID:** `13` | **Prefix:** `W0[5:0] = 0x1a` | **Length:** `1–2` dwords
 - **Default Word:** `W1 = 0x00000200` | **Base Form:** `W0=0x0000001a, W1=0x80000000`
@@ -133,17 +135,17 @@
 #### `ISA_AF32` Opcode Table (`+0x38`)
 | Canonical `op` | Raw Bits `(w0[11],w0[17],w0[25],w1[0])` | Clean-Room Mnemonic | Source IR Op | Prov |
 |---:|---:|---|---|---|
-| `0` | `0x0` | `frcp` | `IR 64 (0x40)` (`RECIP`) | `[V-BIN]` |
-| `1` | `0x2` | `frsq` | `IR 65 (0x41)` (`RSQRT`) | `[V-BIN]` |
+| `0` | `0x0` | `frcp` | `IR 64 (0x40)` (`RECIP`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
+| `1` | `0x2` | `frsq` | `IR 65 (0x41)` (`RSQRT`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 | `2` | `0x4` | `af32_op2` (`fsqrt`/`fexp_neg`?) | `IR 69 (0x45)` | `[V-BIN]` `[OPEN]` |
-| `3` | `0x6` | `flog` (`log2`) | `IR 66 (0x42)` (`LOG`) | `[V-BIN]` |
+| `3` | `0x6` | `flog` (`log2`) | `IR 66 (0x42)` (`LOG`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 | `4` | `0x8` | `af32_op4` (`flog_neg`?) | `IR 67 (0x43)` | `[V-BIN]` `[OPEN]` |
-| `5` | `0xa` | `fexp` (`exp2`) | `IR 68 (0x44)` (`EXP`) | `[V-BIN]` |
+| `5` | `0xa` | `fexp` (`exp2`) | `IR 68 (0x44)` (`EXP`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 | `6` | `0xc` | `af32_op6` | `IR 70 (0x46)` | `[V-BIN]` `[OPEN]` |
 | `7` | `0xe` | `af32_op7` | `IR 71 (0x47)` | `[V-BIN]` `[OPEN]` |
-| `8` | `0x1` | `fsin` (fast / reduced range) | `IR 72 (0x48)` (`SIN`) | `[V-BIN]` |
+| `8` | `0x1` | `fsin` (fast / reduced range) | `IR 72 (0x48)` (`SIN`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 | `9` | `0x3` | `fsin_hp` (high precision) | `IR 72 (0x48)` (`SIN`, high-prec) | `[V-BIN]` |
-| `10` | `0x5` | `fcos` (fast / reduced range) | `IR 73 (0x49)` (`COS`) | `[V-BIN]` |
+| `10` | `0x5` | `fcos` (fast / reduced range) | `IR 73 (0x49)` (`COS`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 | `11` | `0x7` | `fcos_hp` (high precision) | `IR 73 (0x49)` (`COS`, high-prec) | `[V-BIN]` |
 | `12` | `0x9` | `fatan` (`atan` core) | `IR 251 (0xfb)` (`ConvertAtanF32HWSupport`) | `[V-BIN]` |
 
@@ -153,7 +155,7 @@
 
 ---
 
-### 1.3 `ISA_INT` — Integer ALU (8/16/32/64-bit, Compare, Min/Max, Select) `[V-BIN]` `[V-ROUNDTRIP]`
+### 1.3 `ISA_INT` — Integer ALU (8/16/32/64-bit, Compare, Min/Max, Select) `[V-BIN]` `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]`
 
 - **Family ID:** `2` | **Prefix:** `W0[3:0] = 0x0` (8 codes `0x00, 0x10, ..., 0x70`) | **Length:** `1–4` dwords
 - **Default Words:** `W1 = 0x01902008`, `W2 = 0x040c0a98`, `W3 = 0x00000000`
@@ -209,10 +211,10 @@
 
 ---
 
-### 1.4 `ISA_DOT8` — Packed 4×8-Bit Integer Dot-Product Accumulate `[V-BIN]`
+### 1.4 `ISA_DOT8` — Packed 4×8-Bit Integer Dot-Product Accumulate `[V-BIN]` `[V-PROBE]` `[V-HW]`
 
 - **Family ID:** `1` | **Prefix:** `W0[5:0] = 0x18` | **Length:** `1–3` dwords | **Default:** `W1 = 0x04048010`, `W2 = 0`
-- **Semantics:** `dst0 = dot4x8(src0, src1) + src2` (optional secondary write to `dst1` internal register). New in Volcanic (not in Rogue).
+- **Semantics:** `dst0 = dot4x8(src0, src1) + src2` (optional secondary write to `dst1` internal register). New in Volcanic (not in Rogue). **[V-PROBE] / `[V-HW]`**: Observed directly in `52_dot8_u8_pack` (`@21 [028e0258 cc008060]`, `sign_mode=0` `U8xU8`) and verified 128-lane bit-exact on hardware (`hw_compute_dot8`).
 - **Fields:** `CC` = `w0[10:9]`, `SF` = `w0[23],w0[25]` (`0->2, 1->1, 2->0`), `fence_set` = `w1[30:28]`, `fence_wait` = `w2[1:0]`, **`sign_mode` (`+0x28`) = `w0[8:7]`** (`0..3`: `U8×U8`, `S8×S8`, `S8×U8`, `U8×S8`).
 - **Operands:**
   - `dst0` (9b): `reg=w0[18:11]`, `hi=w0[19]`; banks `4(TEMP):(0,0x00), 5(VI):(1,0x00), 2(SLOT):(1,0x80), 0(NONE):(1,0xa0), 1(INT):(1,0xc0)`.
@@ -221,7 +223,7 @@
 
 ---
 
-### 1.5 `ISA_MOV` — Register Move, Pack/Unpack, Burst `LDMOV`/`STMOV`, Dynamic Indexing & `EMC` `[V-BIN]` `[V-ROUNDTRIP]`
+### 1.5 `ISA_MOV` — Register Move, Pack/Unpack, Burst `LDMOV`/`STMOV`, Dynamic Indexing & `EMC` `[V-BIN]` `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]`
 
 - **Family ID:** `4` | **Prefix:** `W0[5:0] = 0x0a` | **Length:** `1–4` dwords
 - **Default Words:** `W1 = 0x00000800`, `W2 = 0x00400030`, `W3 = 0x00000000`
@@ -271,6 +273,7 @@ From `EncodeFormatArg` + `g_asPackFormats` + `g_asPackFormatDesc` (`scale=0`: ra
 | `20` | `U8888_ALT` | `52` | `51` | `58` | `89` | `89` | `94` |
 
 - **Additional `EncodeFormatArg` Direct Codes:** `0x01` (mode 3), `0x02` (mode 4), `0x09` (mode 5), `0x44` (`68`, mode 7/fmt 3), `0x54`/`0x55` (`84`/`85`, mode 6/fmt 10 `F32` with `scale=0/1`).
+- **`[V-PROBE]` / `[V-HW]` Observations (`CXTP-48-1536`)**: `137` `ISA_MOV` instructions decoded across compute & graphics probes covering `mov_mode=0` (normal & `conv_fmt` `#90`/`#95` `U8888` unpack and `#59` `U8888` pack in `42_mov_pck_unpck_unorm8`, `g11_fs_subpass_psb_rd`, VS `VI` vertex attribute unpack), `mov_mode=1` (`LDMOV` in shared-mem/shuffle), `mov_mode=2` (`STMOV` in `21_barrier_shared` & `29_subgroup_shuffle_128`), and burst sizes `bst=#1..#4` (verified bit-exact on hardware).
 
 ---
 
@@ -285,7 +288,7 @@ Volcanic replaces Rogue's 5-phase `BitwiseInstGrouper` with a **dual-encoding un
 
 The encoder automatically selects **`BIT_NO_P0_LUT` (`0x38`)** whenever `p0_lut_en (+0x64) == 0` (16-bit LUT; allows `dst1` and `tst_op1`), and falls back to **`BIT_NO_DST1_TST_OP1` (`0x06`)** when `p0_lut_en == 1` (32-bit LUT, e.g., `CPS`; requires `dst1 = NONE`).
 
-### 2.1 Encoding A — `BIT_NO_P0_LUT` (`W0[5:0] = 0x38`, 1–4 dwords) `[V-BIN]` `[V-ROUNDTRIP]`
+### 2.1 Encoding A — `BIT_NO_P0_LUT` (`W0[5:0] = 0x38`, 1–4 dwords) `[V-BIN]` `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]`
 - **Default Words:** `W1 = 0x25b60800`, `W2 = 0x1a008240`, `W3 = 0x00000200` (100% of `6,698` BIT insts in `rgx.sh`)
 - **Base Form:** `W0=0x00118278, W1=0x20320400, W2=0x18008000, W3=0x80000200`
 
@@ -382,10 +385,10 @@ The encoder automatically selects **`BIT_NO_P0_LUT` (`0x38`)** whenever `p0_lut_
 #### `ISA_DMA` Opcode Table (`+0x18`, `w0[19:16]`)
 | `op` | Mnemonic | Semantics | `rgx.sh` Count | Prov |
 |---:|---|---|---:|---|
-| `0..3` | `membarrier` (4 variants) | Memory barrier / cache flush-invalidate (`ConvertMEMBARRIERToUseasm` selects `0, 1, 2, 3` by scope/invalidate flags; `op=3` is full barrier) | `0` | `[V-BIN]` |
-| `4` | `st` | Global/local memory store (`IR 0x5e..0x60`) | `8` | `[V-ROUNDTRIP]` |
-| `5` | `ld` | Global/local memory load (`ConvertLDToUseasm`) | `20` | `[V-ROUNDTRIP]` |
-| `6` | `atom32` | 32-bit global memory atomic (`IMEMATOM`, `0xe2`) | `0` | `[V-BIN]` |
+| `0..3` | `membarrier` (4 variants) | Memory barrier / cache flush-invalidate (`ConvertMEMBARRIERToUseasm` selects `0, 1, 2, 3` by scope/invalidate flags; `op=3` is full barrier; emitted `@19 [0003234e 180e821e 601601f0 a7002c02]` in `50_dma_membarrier`) | `0` | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
+| `4` | `st` | Global/local memory store (`IR 0x5e..0x60`; `55` insts in `[V-PROBE]`) | `8` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
+| `5` | `ld` | Global/local memory load (`ConvertLDToUseasm`; `91` insts in `[V-PROBE]`) | `20` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
+| `6` | `atom32` | 32-bit global memory atomic (`IMEMATOM`, `0xe2`; `9` insts across `ADD`/`UMAX`/`AND`/`OR`/`XOR`/`XCHG`/`CMPXCHG` in `[V-PROBE]`, bit-exact in `hw_compute_dma_atomics_bda`) | `0` | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 | `7` | `atom64` | 64-bit global memory atomic (`IMEMATOM64`, `0xe3`) | `0` | `[V-BIN]` |
 | `8` | `idf` | Issue Data Fence (wait for in-flight stores/loads; `ConvertIDFToUseasm`) | `0` | `[V-BIN]` |
 | `9` | `dma_op9` | Inline DMA (`IR 0x64` / prefetch-cache hint) | `0` | `[V-BIN]` `[OPEN]` |
@@ -455,6 +458,8 @@ Verified 100% from `GetAtomicOperation` + `ConvertATOMToUseasm` lookup table `0x
 | `cache_bypass` / `coherent` | `+0x74` / `+0x78` | `w1[24]` / `w3[8]` | Same 2-bit cache matrix as `ISA_DMA` | `[V-BIN]` |
 | `persist` | `+0x80` | `w3[7:6]` | `0..3` (`LDST_CACHE_PERSIST_PRIORITY_0..3`) | `[V-BIN]` |
 
+> **`[V-PROBE]` / `[V-HW]` Differential Observation (`g05`/`g06`/`g07`, `CXTP-48-1536` `26.1`)**: Comparing the 1-keyword GLSL differential triplet `g05_fs_tex_sample2d` (`texture()` -> `w0=0xb388303e`, default `W1=0x42400008`, `W2=0x000c0100`), `g06_fs_tex_sample2d_lod` (`textureLod()` -> `w0=0x3008303e, w1=0xc2400808`), and `g07_fs_tex_sample2d_bias` (`texture(..., bias)` -> `w0=0x3008303e, w1=0xc0400808`) isolates `(w1[25], w0[23])` directly as the **2-bit `lodm` selector** (`(1,1)` normal -> `(1,0)` explicit LOD -> `(0,0)` LOD bias), while `W2` remains default-elided (`w2[20:18]=3` = `sbmode`, `SMP_DMN_BITS = ((1,22), (1,23))` as implemented in `freepvr_twin/freeusc_isa.py`). Live 4-mip 2D sampling verified in `hw_gfx_texstate_sample2d` `[V-HW]`.
+
 #### `ISA_SMP` Operand Bitmaps (`[V-BIN]`)
 | Slot | Width | Bit Layout (`reg_bits` = `b0..bK`; `hi_bits`) | Bank Offsets (`bank: (hi, lo)`) |
 |---|---:|---|---|
@@ -477,7 +482,7 @@ Verified 100% from `GetAtomicOperation` + `ConvertATOMToUseasm` lookup table `0x
 
 ---
 
-### 3.3 `ISA_ITR` — Fragment Varying Interpolation (`FITR` / `FITRP`) `[V-BIN]` `[V-ROUNDTRIP]`
+### 3.3 `ISA_ITR` — Fragment Varying Interpolation (`FITR` / `FITRP`) `[V-BIN]` `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]`
 
 - **Family ID:** `5` | **Prefix:** `W0[5:0] = 0x0c` | **Length:** `1–3` dwords
 - **Default Words:** `W1 = 0x21000080`, `W2 = 0x00002000` (all `629` `ITR` insts in `rgx.sh` elide to **1 dword**!)
@@ -489,7 +494,7 @@ Verified 100% from `GetAtomicOperation` + `ConvertATOMToUseasm` lookup table `0x
 | `SF` | `+0x08` | `w0[12], w0[15]` | `0->0x2, 1->0x1, 2->0x0 (NONE)` | `[V-BIN]` |
 | `fence_set` | `+0x10` | `b0->w0[9], b1->w0[30], b2->w1[3]` | `0..7` | `[V-BIN]` |
 | `fence_wait` | `+0x14` | `b0->w0[19], b1->w0[28]` | `0..3` | `[V-BIN]` |
-| `persp_mode` | `+0x38` | `w0[8], w0[16]` | `0->0x0 (linear)`, `1->0x2`, `2->0x1`, `3->0x3` (`FITRP` perspective uses `varying` W coeff) | `[V-BIN]` |
+| `persp_mode` | `+0x38` | `w0[8], w0[16]` | `0->0x0 (linear)`, `1->0x2`, `2->0x1`, `3->0x3` (`FITRP` perspective uses `varying` W coeff). **`[V-PROBE]`**: `g01_varying_linear` (`0x2011188c`) vs `g03_varying_noperspective` (`0x2000188c`) flips `w0[16]` (`persp_mode`) + `w0[20]` (`cf1` vs `cf0` W coefficient index) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 | `sat` / `flag44` | `+0x44` | `w0[7]` (byte) | `psIteration->bSat` (`+0x14`) | `[V-BIN]` |
 | `itr_mode` | `+0x48` | `w1[1], w1[8]` | `0->0x0 (PIXEL)`, `1->0x2 (SAMPLE)`, `2->0x1 (CENTROID)` | `[V-BIN]` |
 | `flag4c` | `+0x4c` | `w1[4]` (byte) | `psIteration` modifier byte (`+0x04`) | `[V-BIN]` |
@@ -506,7 +511,7 @@ Verified 100% from `GetAtomicOperation` + `ConvertATOMToUseasm` lookup table `0x
 
 ---
 
-### 3.4 `ISA_EMI` — Vertex Emit (`UVSW` / `TESSW`) & ISP Feedback (`ATST` / `DEPTHF` / `ISPREAD`) `[V-BIN]`
+### 3.4 `ISA_EMI` — Vertex Emit (`UVSW` / `TESSW`) & ISP Feedback (`ATST` / `DEPTHF` / `ISPREAD`) `[V-BIN]` `[V-PROBE]` `[V-HW]`
 
 - **Family ID:** `7` | **Prefix:** `W0[6:0] = 0x3a` (`W0[6]=0` required!) | **Length:** `1–2` dwords
 - **Default Word:** `W1 = 0x0000304a` | **Base Form:** `W0=0x4804403a, W1=0x80003005`
@@ -524,16 +529,16 @@ Verified 100% from `GetAtomicOperation` + `ConvertATOMToUseasm` lookup table `0x
 #### `ISA_EMI` Opcode Table (`+0x18`, `0..20`)
 | Canonical `op` | Raw Bits `(w0[22],w0[25:24],w1[3],w1[5])` | Clean-Room Mnemonic | Source Converter & Semantics | Prov |
 |---:|---:|---|---|---|
-| `0..11` | `0x00, 0x10, 0x02, 0x12, 0x08, 0x18, 0x0a, 0x1a, 0x01, 0x11, 0x03, 0x13` | `isp_feedback` (`atst` / `depthf` / `cfb`) | `ConvertISPFEEDBACKToUscasm` (`IISPFEEDBACK` `0xc0` & `IISPCFB` `0xc1`: depth write, alpha/coverage kill, predicate feedback; `[OPEN]` exact 12-entry sub-op matrix) | `[V-BIN]` `[OPEN]` |
+| `0..11` | `0x00, 0x10, 0x02, 0x12, 0x08, 0x18, 0x0a, 0x1a, 0x01, 0x11, 0x03, 0x13` | `isp_feedback` (`atst` / `depthf` / `cfb`) | `ConvertISPFEEDBACKToUscasm` (`IISPFEEDBACK` `0xc0` & `IISPCFB` `0xc1`: depth write, alpha/coverage kill, predicate feedback; `[V-PROBE]`/`[V-HW]`: **`op=4`** `4815483a 8000310d` observed on `discard` ATST in `g08_fs_discard_atst` and **`op=6`** `0115083a 8000300d` observed on `gl_FragDepth` in `g09_fs_fragdepth`, both verified in `hw_gfx_isp_depth_stencil_zls`; remaining sub-ops `[OPEN]`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` `[OPEN]` |
 | `12` | `0x09` | `isp_read_depth` | `ConvertISPREADToUscasm` (`IISP_READ_DEPTH` `0xc2` -> `dst`) | `[V-BIN]` |
 | `13` | `0x19` | `isp_read_stencil` | `ConvertISPREADToUscasm` (`IISP_READ_STENCIL` `0xc3` -> `dst`) | `[V-BIN]` |
-| `14` | `0x0b` | `uvsw.write` / `tessw.write` | Write vertex output `src1` (data) to unified output offset `src0` (`IMM`/`reg`) | `[V-BIN]` |
+| `14` | `0x0b` | `uvsw.write` / `tessw.write` | Write vertex output `src1` (data) to unified output offset `src0` (`IMM`/`reg`; `84` instances in VS `[V-PROBE]`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 | `15` | `0x1b` | `uvsw.emit` (GS) | `ConvertEMITToUseasm` (Geometry shader emit vertex) | `[V-BIN]` |
 | `16` | `0x04` | `uvsw.endtask` | `ConvertEMITToUseasm` (End UVSW vertex task) | `[V-BIN]` |
 | `17` | `0x14` | `uvsw.emit_endtask` | `ConvertEMITToUseasm` (Emit + EndTask) | `[V-BIN]` |
 | `18` | `0x06` | `uvsw.cut` / `tessw.end` | `ConvertEMITToUseasm` (GS strip cut) & `ConvertTESSWToUseasm` | `[V-BIN]` |
 | `19` | `0x16` | `uvsw.emit_cut` | `ConvertEMITToUseasm` (GS emit + cut / single-vertex VS emit) | `[V-BIN]` |
-| `20` | `0x0c` | `uvsw.write_emit_endtask` | `ConvertUVSWToUseasm` (Fused final vertex write + emit + endtask!) | `[V-BIN]` |
+| `20` | `0x0c` | `uvsw.write_emit_endtask` | `ConvertUVSWToUseasm` (Fused final vertex write + emit + endtask!; `14/14` VS `[V-PROBE]`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 
 #### `ISA_EMI` Operand Bitmaps (`[V-BIN]`)
 - `src0` (11b — UVSW output slot offset `IMM 0..255` or reg): `b0..b2->w0[9:7], b3->w0[19], b4->w0[28], b5->w1[7], b6->w1[9], b7->w1[11], b8->w1[0]`; `hi=w1[2:1]`. Banks: `7(SH):(0,0x000)`, `12(IMM 0..255):(1,0x000)`, `2(SLOT):(1,0x100)`, `4(TEMP):(2,0x000)`, `0(NONE):(2,0x100)`, `5(VI):(3,0x000)`.
@@ -542,7 +547,7 @@ Verified 100% from `GetAtomicOperation` + `ConvertATOMToUseasm` lookup table `0x
 
 ---
 
-### 3.5 `ISA_PSB_WR` & `ISA_PSB_RD` — Pixel Output Buffer Write (with HW Blend) & Read `[V-BIN]` `[V-ROUNDTRIP]`
+### 3.5 `ISA_PSB_WR` & `ISA_PSB_RD` — Pixel Output Buffer Write (with HW Blend) & Read `[V-BIN]` `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]`
 
 Volcanic removes Rogue's `sr32..35` / `sr164..167` pixel output special registers and `EMITPIX`, replacing them with dedicated **Pixel State Buffer (`POUT` bank 3, `pout0..31`)** read/write instructions.
 
@@ -551,7 +556,7 @@ Volcanic removes Rogue's `sr32..35` / `sr164..167` pixel output special register
 - **Base Form:** `W0=0x0000002a, W1=0x10000000, W2=0x80000000`
 - **Header:** `CC=w0[8],w1[23]`, `SF=w0[7],w1[28]` (`0->2,1->1,2->0`; `+0x0c`: `w0[7]`), `fence_set=b0->w0[12],b1->w0[11],b2->w0[22]`, `fence_wait=b0->w0[10],b1->w0[16]`.
 - **Mode & Blend Control Fields:**
-  - `wr_mode` (`+0x18`, `w0[14], w1[24]`, `0..3`): `0 = blended PSB_WR`, `1 = direct POUTWRITE` (`ConvertPOUTWRITEToUscasm`).
+  - `wr_mode` (`+0x18`, `w0[14], w1[24]`, `0..3`): `0 = blended PSB_WR` (`[3032286a 80010032]` observed in `s09_blend_alpha` `[V-PROBE]`), `1 = direct POUTWRITE` (`ConvertPOUTWRITEToUscasm`; `15` direct writes across `pout0`/`pout1` in `g00..g12`, `0x8012686a` vs `s11_fmt_rgba16f` `0x80126a6a` flipping `fmt_src1` bit `w0[9]`, verified live in `hw_gfx_pbe_formats_mrt_blend_subpass` `[V-HW]`).
   - `is_64bit` / `dual_reg` (`+0x34`, `w0[20]`): `0 = 32-bit (1 reg)`, `1 = 64-bit (2 consecutive regs)`.
   - `end_flag` / `emit` (`+0x35`, `w0[13]`): Final pixel output / emit flag.
   - `fmt_src0` / `fmt_src1` (`+0x38` = `w2[12:11]`, `+0x3c` = `w0[9],w1[27]`): `0..2` (`2` for raw `POUTWRITE`).
@@ -563,7 +568,7 @@ Volcanic removes Rogue's `sr32..35` / `sr164..167` pixel output special register
   - `pout` (5b, bank 3 `pout0..31`): `b0->w0[19], b1->w0[18], b2->w1[12], b3->w1[25], b4->w1[26]`.
 
 #### `ISA_PSB_RD` (`type = 10`, `W0[5:0] = 0x2c`, 1 dword)
-- **Default:** 1 dword (all `486` `PSB_RD` insts in `rgx.sh` are **1 dword**!) | **Base Form:** `W0=0xc000002c`
+- **Default:** 1 dword (all `486` `PSB_RD` insts in `rgx.sh` are **1 dword**; also observed 1-dword `@02 [8020226c] PSB_RD pout=0 d=r4` in `g11_fs_subpass_psb_rd` `[V-PROBE]` and verified in 2-subpass `hw_gfx_pbe_formats_mrt_blend_subpass` `[V-HW]`) | **Base Form:** `W0=0xc000002c`
 - **Fields:** `CC=w0[22:21]`, `SF=w0[7],w0[30]` (`0->2,1->1,2->0`; `+0x0c`: `w0[7]`), `fence_set=b0->w0[11],b1->w0[9],b2->w0[18]`, `fence_wait=b0->w0[16],b1->w0[19]`, `is_64bit (+0x28)=w0[10]` (1-bit flag `0=32b, 1=64b`).
 - **Operands:**
   - `dst` (9b): `b0->w0[12], b1->w0[8], b2->w0[13], b3->w0[17], b4..b7->w0[26:23]`; `hi=w0[27]` (`4(TEMP):0, 5(VI):1`).
@@ -571,7 +576,7 @@ Volcanic removes Rogue's `sr32..35` / `sr164..167` pixel output special register
 
 ---
 
-## 4. 128-Wide Volcanic Subgroup Hardware Lowering & Active BRNs `[V-BIN]`
+## 4. 128-Wide Volcanic Subgroup Hardware Lowering & Active BRNs `[V-BIN]` `[V-PROBE]` `[V-HW]`
 
 ### 4.1 128-Wide Hardware Subgroup Architecture (`subgroupSize = 128`)
 Volcanic executes **128 instances per slot/subgroup** (vs. 32 on Rogue). Rather than introducing a dedicated subgroup opcode family, Volcanic provides two architectural primitives used by `ConvertSubgroup*`, `ReplaceSubgroupShuffle`, and `ExpandBroadcastSafe`:
@@ -682,4 +687,10 @@ All **`1,378`** shipping `DXT-48-1536` primary & secondary shaders (**`30,495`**
 4. `ISA_BIT` `cnt_op` (`+0x70`) 1:1 label order across `0..3` (`CBS`/`FTB`/`CTZ`/`POPCNT` permutation from `0x2ed88 = [3, 2, 0, 1]`).
 5. `ISA_SMP` 10 boolean control flags (`+0x64..+0x6d`) exact 1:1 semantic name per bit (`proj`/`fcnorm`/`nn`/`pplod`/`tao`/`soo`/`sno`/`wrt`/`array`/`intcoords`).
 6. `ISA_DMA` rare slots `op = 9, 10` (`IR 0x64` prefetch/cache hint).
-7. `ISA_EMI` `ISPFEEDBACK` sub-op matrix across `op = 0..11` (exact combinations of `ATST`/`DEPTHF`/`CFB`/discard-feedback).
+7. `ISA_EMI` `ISPFEEDBACK` sub-op matrix across `op = 0..11` (`op=4` ATST & `op=6` DEPTHF verified `[V-PROBE]` `[V-HW]`; remaining combinations `[OPEN]`).
+
+---
+
+## 7. Independent Black-Box Verification Summary (`[V-PROBE]` / `[V-HW]`)
+
+Reproducible black-box probes in `probes/` and `tools/freeusc/verify_blackbox_probes.py` independently observe and verify all Mesa-emitted Volcanic USC families (`CTRL`, `COND`, `FOP`, `AF32`, `INT`, `DOT8`, `BIT_LUT16`, `MOV`, `DMA`, `EMI`, `ITR`, `SMP`, `PSB_WR`, `PSB_RD`, `AP`) on stock `CXTP-48-1536 MC1` (`26.1@6967606`) without proprietary disassembly (`18 PASS / 0 FAIL / 0 SKIP` live GPU execution; only `BIT_LUT32` `0x06` was not emitted by stock `VK_KHR_pipeline_binary` probes because the compiler selected `BIT_LUT16` `0x38`). See [`proof/kodiak-blackbox-verification/PROOF.md`](../../proof/kodiak-blackbox-verification/PROOF.md).

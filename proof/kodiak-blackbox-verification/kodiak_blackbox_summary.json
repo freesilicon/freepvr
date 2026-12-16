@@ -1,0 +1,4624 @@
+{
+  "schema_version": 1,
+  "device": {
+    "device_name": "PowerVR C-Series CXTP-48-1536 MC1",
+    "vendor_id": "0x1010",
+    "device_id": "0x70061042",
+    "api_version": "1.4.344",
+    "driver_version": "0x006a5136",
+    "driver_name": "PowerVR C-Series Vulkan Driver",
+    "driver_info": "26.1@6967606",
+    "subgroup_size": 128,
+    "shader_int64": true,
+    "buffer_device_address": true,
+    "shader_integer_dot_product": true,
+    "has_pipeline_binary": true,
+    "pipeline_binary_compressed_data": false,
+    "has_pipeline_executable_properties": false
+  },
+  "compute_corpus": {
+    "probe_count": 56,
+    "decoded_count": 56,
+    "twin_diff_count": 55,
+    "probes": [
+      {
+        "name": "00_empty_nop",
+        "group": "baseline",
+        "twin_base": null,
+        "capture_status": "OK",
+        "blob_file": "00_empty_nop.pipeline_binary_0.bin",
+        "blob_size": 648,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 4,
+        "usc_instruction_count": 1,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "CTRL": 1
+        },
+        "opcodes": {
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "01_store_const_0",
+        "group": "baseline",
+        "twin_base": "00_empty_nop",
+        "capture_status": "OK",
+        "blob_file": "01_store_const_0.pipeline_binary_0.bin",
+        "blob_size": 994,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 56,
+        "usc_instruction_count": 5,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "02_store_const_imm",
+        "group": "baseline",
+        "twin_base": "01_store_const_0",
+        "capture_status": "OK",
+        "blob_file": "02_store_const_imm.pipeline_binary_0.bin",
+        "blob_size": 994,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 56,
+        "usc_instruction_count": 5,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "02b_store_const_imm_alt",
+        "group": "baseline",
+        "twin_base": "02_store_const_imm",
+        "capture_status": "OK",
+        "blob_file": "02b_store_const_imm_alt.pipeline_binary_0.bin",
+        "blob_size": 994,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 56,
+        "usc_instruction_count": 5,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "03a_mov_ssbo_1dw",
+        "group": "mem_burst",
+        "twin_base": "01_store_const_0",
+        "capture_status": "OK",
+        "blob_file": "03a_mov_ssbo_1dw.pipeline_binary_0.bin",
+        "blob_size": 986,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 72,
+        "usc_instruction_count": 6,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 2,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "03b_mov_ssbo_2dw",
+        "group": "mem_burst",
+        "twin_base": "03a_mov_ssbo_1dw",
+        "capture_status": "OK",
+        "blob_file": "03b_mov_ssbo_2dw.pipeline_binary_0.bin",
+        "blob_size": 986,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 72,
+        "usc_instruction_count": 6,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 2,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "03c_mov_ssbo_4dw",
+        "group": "mem_burst",
+        "twin_base": "03b_mov_ssbo_2dw",
+        "capture_status": "OK",
+        "blob_file": "03c_mov_ssbo_4dw.pipeline_binary_0.bin",
+        "blob_size": 930,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 72,
+        "usc_instruction_count": 6,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 2,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "04_iadd32",
+        "group": "int_alu",
+        "twin_base": "03a_mov_ssbo_1dw",
+        "capture_status": "OK",
+        "blob_file": "04_iadd32.pipeline_binary_0.bin",
+        "blob_size": 1026,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 96,
+        "usc_instruction_count": 8,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 3,
+          "DMA": 3,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 3
+          },
+          "DMA": {
+            "LD": 2,
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "05_isub32",
+        "group": "int_alu",
+        "twin_base": "04_iadd32",
+        "capture_status": "OK",
+        "blob_file": "05_isub32.pipeline_binary_0.bin",
+        "blob_size": 1030,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 100,
+        "usc_instruction_count": 8,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 3,
+          "DMA": 3,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 3
+          },
+          "DMA": {
+            "LD": 2,
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "06_imul32",
+        "group": "int_alu",
+        "twin_base": "04_iadd32",
+        "capture_status": "OK",
+        "blob_file": "06_imul32.pipeline_binary_0.bin",
+        "blob_size": 1030,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 100,
+        "usc_instruction_count": 8,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 3,
+          "DMA": 3,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 3
+          },
+          "DMA": {
+            "LD": 2,
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "07_imad32",
+        "group": "int_alu",
+        "twin_base": "06_imul32",
+        "capture_status": "OK",
+        "blob_file": "07_imad32.pipeline_binary_0.bin",
+        "blob_size": 1086,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 116,
+        "usc_instruction_count": 9,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 3,
+          "DMA": 4,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 3
+          },
+          "DMA": {
+            "LD": 3,
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "08_fadd32",
+        "group": "fp_alu",
+        "twin_base": "04_iadd32",
+        "capture_status": "OK",
+        "blob_file": "08_fadd32.pipeline_binary_0.bin",
+        "blob_size": 1026,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 96,
+        "usc_instruction_count": 8,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 3,
+          "FOP": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 2,
+            "ST": 1
+          },
+          "FOP": {
+            "FADD": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "09_fmul32",
+        "group": "fp_alu",
+        "twin_base": "08_fadd32",
+        "capture_status": "OK",
+        "blob_file": "09_fmul32.pipeline_binary_0.bin",
+        "blob_size": 1026,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 96,
+        "usc_instruction_count": 8,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 3,
+          "FOP": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 2,
+            "ST": 1
+          },
+          "FOP": {
+            "FMUL": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "10_fma32",
+        "group": "fp_alu",
+        "twin_base": "09_fmul32",
+        "capture_status": "OK",
+        "blob_file": "10_fma32.pipeline_binary_0.bin",
+        "blob_size": 1082,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 112,
+        "usc_instruction_count": 9,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 4,
+          "FOP": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 3,
+            "ST": 1
+          },
+          "FOP": {
+            "FMAD": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "11_fadd32_neg_abs",
+        "group": "fp_alu",
+        "twin_base": "08_fadd32",
+        "capture_status": "OK",
+        "blob_file": "11_fadd32_neg_abs.pipeline_binary_0.bin",
+        "blob_size": 1026,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 96,
+        "usc_instruction_count": 8,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 3,
+          "FOP": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 2,
+            "ST": 1
+          },
+          "FOP": {
+            "FADD": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "12_and32",
+        "group": "bitwise",
+        "twin_base": "04_iadd32",
+        "capture_status": "OK",
+        "blob_file": "12_and32.pipeline_binary_0.bin",
+        "blob_size": 1026,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 96,
+        "usc_instruction_count": 8,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 3,
+          "BIT_LUT16": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 2,
+            "ST": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "13_or32",
+        "group": "bitwise",
+        "twin_base": "12_and32",
+        "capture_status": "OK",
+        "blob_file": "13_or32.pipeline_binary_0.bin",
+        "blob_size": 1026,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 96,
+        "usc_instruction_count": 8,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 3,
+          "BIT_LUT16": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 2,
+            "ST": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "14_xor32",
+        "group": "bitwise",
+        "twin_base": "12_and32",
+        "capture_status": "OK",
+        "blob_file": "14_xor32.pipeline_binary_0.bin",
+        "blob_size": 1030,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 100,
+        "usc_instruction_count": 8,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 3,
+          "BIT_LUT16": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 2,
+            "ST": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "15_shl32",
+        "group": "bitwise",
+        "twin_base": "12_and32",
+        "capture_status": "OK",
+        "blob_file": "15_shl32.pipeline_binary_0.bin",
+        "blob_size": 1026,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 96,
+        "usc_instruction_count": 8,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 3,
+          "BIT_LUT16": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 2,
+            "ST": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "16_shr_u32",
+        "group": "bitwise",
+        "twin_base": "15_shl32",
+        "capture_status": "OK",
+        "blob_file": "16_shr_u32.pipeline_binary_0.bin",
+        "blob_size": 1026,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 96,
+        "usc_instruction_count": 8,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 3,
+          "BIT_LUT16": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 2,
+            "ST": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=2": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "17_shr_s32",
+        "group": "bitwise",
+        "twin_base": "16_shr_u32",
+        "capture_status": "OK",
+        "blob_file": "17_shr_s32.pipeline_binary_0.bin",
+        "blob_size": 1030,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 100,
+        "usc_instruction_count": 8,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 3,
+          "BIT_LUT16": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 2,
+            "ST": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=3": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "18_cmp_eq_sel",
+        "group": "control_flow",
+        "twin_base": "04_iadd32",
+        "capture_status": "OK",
+        "blob_file": "18_cmp_eq_sel.pipeline_binary_0.bin",
+        "blob_size": 1082,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 112,
+        "usc_instruction_count": 9,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 3,
+          "DMA": 4,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2,
+            "ALU:IMAD_OR_LT": 1
+          },
+          "DMA": {
+            "LD": 3,
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "19_branch_if_else",
+        "group": "control_flow",
+        "twin_base": "18_cmp_eq_sel",
+        "capture_status": "OK",
+        "blob_file": "19_branch_if_else.pipeline_binary_0.bin",
+        "blob_size": 1082,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 152,
+        "usc_instruction_count": 12,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 4,
+          "DMA": 4,
+          "BIT_LUT16": 2,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 4
+          },
+          "DMA": {
+            "LD": 2,
+            "ST": 2
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 2
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "20_loop_4",
+        "group": "control_flow",
+        "twin_base": "19_branch_if_else",
+        "capture_status": "OK",
+        "blob_file": "20_loop_4.pipeline_binary_0.bin",
+        "blob_size": 1170,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 176,
+        "usc_instruction_count": 17,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "COND": 2,
+          "MOV": 1,
+          "INT": 5,
+          "DMA": 4,
+          "BIT_LUT16": 1,
+          "FOP": 1,
+          "CTRL": 3
+        },
+        "opcodes": {
+          "COND": {
+            "CNDST": 1,
+            "CNDLT": 1
+          },
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 4,
+            "ALU:IMAD_OR_LT": 1
+          },
+          "DMA": {
+            "LD": 3,
+            "ST": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 1
+          },
+          "FOP": {
+            "FMOV": 1
+          },
+          "CTRL": {
+            "NOP": 1,
+            "BR": 1,
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "21_barrier_shared",
+        "group": "sync",
+        "twin_base": "03a_mov_ssbo_1dw",
+        "capture_status": "OK",
+        "blob_file": "21_barrier_shared.pipeline_binary_0.bin",
+        "blob_size": 1026,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 112,
+        "usc_instruction_count": 10,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 3,
+          "BIT_LUT16": 1,
+          "INT": 2,
+          "DMA": 2,
+          "FOP": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1,
+            "mode=2:fmt=#0:bst=#1": 1,
+            "mode=1:fmt=#0:bst=#1": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "FOP": {
+            "FMOV": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "22_atomic_add_ssbo",
+        "group": "atomics",
+        "twin_base": "03a_mov_ssbo_1dw",
+        "capture_status": "OK",
+        "blob_file": "22_atomic_add_ssbo.pipeline_binary_0.bin",
+        "blob_size": 1014,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 100,
+        "usc_instruction_count": 8,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 3,
+          "DMA": 3,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 3
+          },
+          "DMA": {
+            "LD": 1,
+            "ATOM32.ADD": 1,
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "23_atomic_max_ssbo",
+        "group": "atomics",
+        "twin_base": "22_atomic_add_ssbo",
+        "capture_status": "OK",
+        "blob_file": "23_atomic_max_ssbo.pipeline_binary_0.bin",
+        "blob_size": 1014,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 100,
+        "usc_instruction_count": 8,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 3,
+          "DMA": 3,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 3
+          },
+          "DMA": {
+            "LD": 1,
+            "ATOM32.UMAX": 1,
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "24_bda_load_store_u32",
+        "group": "bda",
+        "twin_base": "03a_mov_ssbo_1dw",
+        "capture_status": "OK",
+        "blob_file": "24_bda_load_store_u32.pipeline_binary_0.bin",
+        "blob_size": 849,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 72,
+        "usc_instruction_count": 6,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 2,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "25_bda_load_store_u64",
+        "group": "bda",
+        "twin_base": "24_bda_load_store_u32",
+        "capture_status": "OK",
+        "blob_file": "25_bda_load_store_u64.pipeline_binary_0.bin",
+        "blob_size": 849,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 72,
+        "usc_instruction_count": 6,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 2,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "26_subgroup_id_128",
+        "group": "subgroup",
+        "twin_base": "01_store_const_0",
+        "capture_status": "OK",
+        "blob_file": "26_subgroup_id_128.pipeline_binary_0.bin",
+        "blob_size": 978,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 64,
+        "usc_instruction_count": 6,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "BIT_LUT16": 1,
+          "DMA": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 1
+          },
+          "DMA": {
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {
+          "sr14": 1
+        }
+      },
+      {
+        "name": "27_subgroup_ballot_128",
+        "group": "subgroup",
+        "twin_base": "26_subgroup_id_128",
+        "capture_status": "OK",
+        "blob_file": "27_subgroup_ballot_128.pipeline_binary_0.bin",
+        "blob_size": 1502,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 420,
+        "usc_instruction_count": 49,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "BIT_LUT16": 9,
+          "INT": 10,
+          "DMA": 2,
+          "FOP": 18,
+          "CTRL": 9
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=6": 1,
+            "sh_c=0": 8
+          },
+          "INT": {
+            "ALU:IMOV": 2,
+            "ALU:IMAD_OR_LT": 4,
+            "ALU:IMAD64_OR_GT_OR_MIN": 4
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "FOP": {
+            "FMOVC_PRED": 1,
+            "FOP5": 1,
+            "FOP6": 1,
+            "FMOV": 15
+          },
+          "CTRL": {
+            "NOP": 4,
+            "BR": 4,
+            "END": 1
+          }
+        },
+        "special_registers": {
+          "sr14": 5
+        }
+      },
+      {
+        "name": "28_subgroup_add_128",
+        "group": "subgroup",
+        "twin_base": "26_subgroup_id_128",
+        "capture_status": "OK",
+        "blob_file": "28_subgroup_add_128.pipeline_binary_0.bin",
+        "blob_size": 1026,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 88,
+        "usc_instruction_count": 9,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 3,
+          "INT": 2,
+          "DMA": 2,
+          "AP": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 3
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "AP": {
+            "op=0": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "29_subgroup_shuffle_128",
+        "group": "subgroup",
+        "twin_base": "26_subgroup_id_128",
+        "capture_status": "OK",
+        "blob_file": "29_subgroup_shuffle_128.pipeline_binary_0.bin",
+        "blob_size": 1046,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 116,
+        "usc_instruction_count": 11,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 3,
+          "INT": 4,
+          "BIT_LUT16": 1,
+          "DMA": 2,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1,
+            "mode=2:fmt=#0:bst=#1": 1,
+            "mode=1:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 4
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 1
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {
+          "sr14": 2
+        }
+      },
+      {
+        "name": "30_subgroup_shuffle_alt_128",
+        "group": "subgroup",
+        "twin_base": "29_subgroup_shuffle_128",
+        "capture_status": "OK",
+        "blob_file": "30_subgroup_shuffle_alt_128.pipeline_binary_0.bin",
+        "blob_size": 1046,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 116,
+        "usc_instruction_count": 11,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 3,
+          "INT": 4,
+          "BIT_LUT16": 1,
+          "DMA": 2,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1,
+            "mode=2:fmt=#0:bst=#1": 1,
+            "mode=1:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 4
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 1
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {
+          "sr14": 2
+        }
+      },
+      {
+        "name": "31_subgroup_shuffle_xor_128",
+        "group": "subgroup",
+        "twin_base": "29_subgroup_shuffle_128",
+        "capture_status": "OK",
+        "blob_file": "31_subgroup_shuffle_xor_128.pipeline_binary_0.bin",
+        "blob_size": 994,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 80,
+        "usc_instruction_count": 7,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 2,
+          "FOP": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "FOP": {
+            "FOP5": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "32_subgroup_ballot_alt_128",
+        "group": "subgroup",
+        "twin_base": "27_subgroup_ballot_128",
+        "capture_status": "OK",
+        "blob_file": "32_subgroup_ballot_alt_128.pipeline_binary_0.bin",
+        "blob_size": 1518,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 420,
+        "usc_instruction_count": 49,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "BIT_LUT16": 9,
+          "INT": 10,
+          "DMA": 2,
+          "FOP": 18,
+          "CTRL": 9
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=6": 1,
+            "sh_c=0": 8
+          },
+          "INT": {
+            "ALU:IMOV": 2,
+            "ALU:IMAD_OR_LT": 4,
+            "ALU:IMAD64_OR_GT_OR_MIN": 4
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "FOP": {
+            "FMOVC_PRED": 1,
+            "FOP5": 1,
+            "FOP6": 1,
+            "FMOV": 15
+          },
+          "CTRL": {
+            "NOP": 4,
+            "BR": 4,
+            "END": 1
+          }
+        },
+        "special_registers": {
+          "sr14": 5
+        }
+      },
+      {
+        "name": "33_subgroup_add_alt_128",
+        "group": "subgroup",
+        "twin_base": "28_subgroup_add_128",
+        "capture_status": "OK",
+        "blob_file": "33_subgroup_add_alt_128.pipeline_binary_0.bin",
+        "blob_size": 1042,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 88,
+        "usc_instruction_count": 9,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 3,
+          "INT": 2,
+          "DMA": 2,
+          "AP": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 3
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "AP": {
+            "op=0": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "34_af32_rcp",
+        "group": "af32",
+        "twin_base": "08_fadd32",
+        "capture_status": "OK",
+        "blob_file": "34_af32_rcp.pipeline_binary_0.bin",
+        "blob_size": 990,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 76,
+        "usc_instruction_count": 7,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 2,
+          "AF32": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "AF32": {
+            "FRCP": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "35_af32_rsq",
+        "group": "af32",
+        "twin_base": "34_af32_rcp",
+        "capture_status": "OK",
+        "blob_file": "35_af32_rsq.pipeline_binary_0.bin",
+        "blob_size": 990,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 76,
+        "usc_instruction_count": 7,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 2,
+          "AF32": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "AF32": {
+            "FRSQ": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "36_af32_log2",
+        "group": "af32",
+        "twin_base": "34_af32_rcp",
+        "capture_status": "OK",
+        "blob_file": "36_af32_log2.pipeline_binary_0.bin",
+        "blob_size": 990,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 76,
+        "usc_instruction_count": 7,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 2,
+          "AF32": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "AF32": {
+            "FLOG": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "37_af32_exp2",
+        "group": "af32",
+        "twin_base": "36_af32_log2",
+        "capture_status": "OK",
+        "blob_file": "37_af32_exp2.pipeline_binary_0.bin",
+        "blob_size": 994,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 80,
+        "usc_instruction_count": 7,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 2,
+          "AF32": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "AF32": {
+            "FEXP": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "38_af32_sin",
+        "group": "af32",
+        "twin_base": "34_af32_rcp",
+        "capture_status": "OK",
+        "blob_file": "38_af32_sin.pipeline_binary_0.bin",
+        "blob_size": 990,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 76,
+        "usc_instruction_count": 7,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 2,
+          "AF32": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "AF32": {
+            "FSIN": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "39_af32_cos",
+        "group": "af32",
+        "twin_base": "38_af32_sin",
+        "capture_status": "OK",
+        "blob_file": "39_af32_cos.pipeline_binary_0.bin",
+        "blob_size": 990,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 76,
+        "usc_instruction_count": 7,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 2,
+          "AF32": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "AF32": {
+            "FCOS": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "40_fop_fcomp_sel",
+        "group": "fp_pack",
+        "twin_base": "08_fadd32",
+        "capture_status": "OK",
+        "blob_file": "40_fop_fcomp_sel.pipeline_binary_0.bin",
+        "blob_size": 1094,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 124,
+        "usc_instruction_count": 10,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 4,
+          "FOP": 2,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 3,
+            "ST": 1
+          },
+          "FOP": {
+            "FCOMP": 1,
+            "FMOVC_PRED": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "41_mov_pck_unpck_f16",
+        "group": "fp_pack",
+        "twin_base": "08_fadd32",
+        "capture_status": "OK",
+        "blob_file": "41_mov_pck_unpck_f16.pipeline_binary_0.bin",
+        "blob_size": 1038,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 108,
+        "usc_instruction_count": 9,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 3,
+          "FOP": 2,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 2,
+            "ST": 1
+          },
+          "FOP": {
+            "FADD": 2
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "42_mov_pck_unpck_unorm8",
+        "group": "fp_pack",
+        "twin_base": "41_mov_pck_unpck_f16",
+        "capture_status": "OK",
+        "blob_file": "42_mov_pck_unpck_unorm8.pipeline_binary_0.bin",
+        "blob_size": 1030,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 116,
+        "usc_instruction_count": 12,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 3,
+          "INT": 2,
+          "DMA": 2,
+          "FOP": 4,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1,
+            "mode=0:fmt=#95:bst=#4": 1,
+            "mode=0:fmt=#59:bst=#4": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 1,
+            "ST": 1
+          },
+          "FOP": {
+            "FMUL": 4
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "43_bit_ubfe",
+        "group": "bit_int_ext",
+        "twin_base": "16_shr_u32",
+        "capture_status": "OK",
+        "blob_file": "43_bit_ubfe.pipeline_binary_0.bin",
+        "blob_size": 1234,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 240,
+        "usc_instruction_count": 22,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 6,
+          "DMA": 4,
+          "BIT_LUT16": 4,
+          "FOP": 2,
+          "COND": 2,
+          "CTRL": 3
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 4,
+            "ALU:GTE": 1,
+            "ALU:IMAD64_OR_GT_OR_MIN": 1
+          },
+          "DMA": {
+            "LD": 3,
+            "ST": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 2,
+            "sh_c=2": 2
+          },
+          "FOP": {
+            "FMOV": 2
+          },
+          "COND": {
+            "CNDST": 1,
+            "CNDEND": 1
+          },
+          "CTRL": {
+            "BR": 1,
+            "NOP": 1,
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "44_bit_ibfe",
+        "group": "bit_int_ext",
+        "twin_base": "43_bit_ubfe",
+        "capture_status": "OK",
+        "blob_file": "44_bit_ibfe.pipeline_binary_0.bin",
+        "blob_size": 1234,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 240,
+        "usc_instruction_count": 22,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 6,
+          "DMA": 4,
+          "BIT_LUT16": 4,
+          "FOP": 2,
+          "COND": 2,
+          "CTRL": 3
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 4,
+            "ALU:GTE": 1,
+            "ALU:IMAD64_OR_GT_OR_MIN": 1
+          },
+          "DMA": {
+            "LD": 3,
+            "ST": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 2,
+            "sh_c=3": 2
+          },
+          "FOP": {
+            "FMOV": 2
+          },
+          "COND": {
+            "CNDST": 1,
+            "CNDEND": 1
+          },
+          "CTRL": {
+            "BR": 1,
+            "NOP": 1,
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "45_bit_bfi",
+        "group": "bit_int_ext",
+        "twin_base": "43_bit_ubfe",
+        "capture_status": "OK",
+        "blob_file": "45_bit_bfi.pipeline_binary_0.bin",
+        "blob_size": 1106,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 136,
+        "usc_instruction_count": 11,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 2,
+          "DMA": 4,
+          "BIT_LUT16": 3,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2
+          },
+          "DMA": {
+            "LD": 3,
+            "ST": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 3
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "46_int_umin_umax",
+        "group": "bit_int_ext",
+        "twin_base": "04_iadd32",
+        "capture_status": "OK",
+        "blob_file": "46_int_umin_umax.pipeline_binary_0.bin",
+        "blob_size": 1106,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 136,
+        "usc_instruction_count": 11,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 4,
+          "DMA": 4,
+          "BIT_LUT16": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2,
+            "CMP:IMAD64_OR_GT_OR_MIN": 1,
+            "ALU:IMAD64_OR_GT_OR_MIN": 1
+          },
+          "DMA": {
+            "LD": 3,
+            "ST": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "47_int_icmp_lt_s32",
+        "group": "bit_int_ext",
+        "twin_base": "18_cmp_eq_sel",
+        "capture_status": "OK",
+        "blob_file": "47_int_icmp_lt_s32.pipeline_binary_0.bin",
+        "blob_size": 1082,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 112,
+        "usc_instruction_count": 9,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 3,
+          "DMA": 4,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 2,
+            "ALU:IMAD64_OR_GT_OR_MIN": 1
+          },
+          "DMA": {
+            "LD": 3,
+            "ST": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "48_atomic_and_or_xor",
+        "group": "atomics_sync_ext",
+        "twin_base": "22_atomic_add_ssbo",
+        "capture_status": "OK",
+        "blob_file": "48_atomic_and_or_xor.pipeline_binary_0.bin",
+        "blob_size": 1186,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 176,
+        "usc_instruction_count": 13,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 3,
+          "DMA": 7,
+          "BIT_LUT16": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 3
+          },
+          "DMA": {
+            "LD": 3,
+            "ATOM32.AND": 1,
+            "ATOM32.OR": 1,
+            "ATOM32.XOR": 1,
+            "ST": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "49_atomic_xchg_cmpxchg",
+        "group": "atomics_sync_ext",
+        "twin_base": "48_atomic_and_or_xor",
+        "capture_status": "OK",
+        "blob_file": "49_atomic_xchg_cmpxchg.pipeline_binary_0.bin",
+        "blob_size": 1102,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 148,
+        "usc_instruction_count": 12,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "FOP": 1,
+          "INT": 3,
+          "DMA": 5,
+          "BIT_LUT16": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "FOP": {
+            "FMOV": 1
+          },
+          "INT": {
+            "ALU:IMOV": 3
+          },
+          "DMA": {
+            "LD": 2,
+            "ATOM32.XCHG": 1,
+            "ATOM32.CMPXCHG": 1,
+            "ST": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "50_dma_membarrier",
+        "group": "atomics_sync_ext",
+        "twin_base": "21_barrier_shared",
+        "capture_status": "OK",
+        "blob_file": "50_dma_membarrier.pipeline_binary_0.bin",
+        "blob_size": 1086,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 156,
+        "usc_instruction_count": 12,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 3,
+          "DMA": 6,
+          "BIT_LUT16": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 3
+          },
+          "DMA": {
+            "LD": 3,
+            "ATOM32.XCHG": 2,
+            "MEMBARRIER3": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "51_sr_wgid_xyz",
+        "group": "sr_dot8",
+        "twin_base": "03a_mov_ssbo_1dw",
+        "capture_status": "OK",
+        "blob_file": "51_sr_wgid_xyz.pipeline_binary_0.bin",
+        "blob_size": 1104,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 164,
+        "usc_instruction_count": 17,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 3,
+          "BIT_LUT16": 7,
+          "COND": 2,
+          "CTRL": 3,
+          "DMA": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#3": 1
+          },
+          "INT": {
+            "ALU:IMAD64_OR_GT_OR_MIN": 2,
+            "ALU:IMOV": 1
+          },
+          "BIT_LUT16": {
+            "sh_c=0": 7
+          },
+          "COND": {
+            "CNDST": 1,
+            "CNDEND": 1
+          },
+          "CTRL": {
+            "BR": 1,
+            "NOP": 1,
+            "END": 1
+          },
+          "DMA": {
+            "ST": 1
+          }
+        },
+        "special_registers": {}
+      },
+      {
+        "name": "52_dot8_u8_pack",
+        "group": "sr_dot8",
+        "twin_base": "07_imad32",
+        "capture_status": "OK",
+        "blob_file": "52_dot8_u8_pack.pipeline_binary_0.bin",
+        "blob_size": 1098,
+        "usc_extracted": true,
+        "usc_byte_offset": 48,
+        "usc_byte_size": 128,
+        "usc_instruction_count": 10,
+        "source_layer": "pbin_header@48",
+        "families": {
+          "MOV": 1,
+          "INT": 3,
+          "DMA": 4,
+          "DOT8": 1,
+          "CTRL": 1
+        },
+        "opcodes": {
+          "MOV": {
+            "mode=0:fmt=#0:bst=#1": 1
+          },
+          "INT": {
+            "ALU:IMOV": 3
+          },
+          "DMA": {
+            "LD": 3,
+            "ST": 1
+          },
+          "DOT8": {
+            "udot8_sm=0": 1
+          },
+          "CTRL": {
+            "END": 1
+          }
+        },
+        "special_registers": {}
+      }
+    ],
+    "twin_diffs": [
+      {
+        "probe": "01_store_const_0",
+        "twin_base": "00_empty_nop",
+        "group": "baseline",
+        "identical": false,
+        "len_a": 4,
+        "len_b": 56,
+        "word_diff_count": 1,
+        "union_bit_ranges": [
+          "[31:30]",
+          "[19:19]",
+          "[17:14]",
+          "[9:8]",
+          "[6:6]",
+          "[4:4]",
+          "[2:1]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "02_store_const_imm",
+        "twin_base": "01_store_const_0",
+        "group": "baseline",
+        "identical": true,
+        "len_a": 56,
+        "len_b": 56,
+        "word_diff_count": 0,
+        "union_bit_ranges": [],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "02b_store_const_imm_alt",
+        "twin_base": "02_store_const_imm",
+        "group": "baseline",
+        "identical": true,
+        "len_a": 56,
+        "len_b": 56,
+        "word_diff_count": 0,
+        "union_bit_ranges": [],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "03a_mov_ssbo_1dw",
+        "twin_base": "01_store_const_0",
+        "group": "mem_burst",
+        "identical": false,
+        "len_a": 56,
+        "len_b": 72,
+        "word_diff_count": 2,
+        "union_bit_ranges": [
+          "[29:28]",
+          "[26:25]",
+          "[16:16]",
+          "[12:10]",
+          "[3:1]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "03b_mov_ssbo_2dw",
+        "twin_base": "03a_mov_ssbo_1dw",
+        "group": "mem_burst",
+        "identical": false,
+        "len_a": 72,
+        "len_b": 72,
+        "word_diff_count": 8,
+        "union_bit_ranges": [
+          "[29:28]",
+          "[25:23]",
+          "[10:10]",
+          "[5:4]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "03c_mov_ssbo_4dw",
+        "twin_base": "03b_mov_ssbo_2dw",
+        "group": "mem_burst",
+        "identical": false,
+        "len_a": 72,
+        "len_b": 72,
+        "word_diff_count": 7,
+        "union_bit_ranges": [
+          "[28:28]",
+          "[25:24]",
+          "[10:10]",
+          "[6:6]",
+          "[4:4]",
+          "[2:2]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "04_iadd32",
+        "twin_base": "03a_mov_ssbo_1dw",
+        "group": "int_alu",
+        "identical": false,
+        "len_a": 72,
+        "len_b": 96,
+        "word_diff_count": 4,
+        "union_bit_ranges": [
+          "[25:25]",
+          "[16:16]",
+          "[12:8]",
+          "[1:1]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "05_isub32",
+        "twin_base": "04_iadd32",
+        "group": "int_alu",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 100,
+        "word_diff_count": 1,
+        "union_bit_ranges": [
+          "[31:31]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "06_imul32",
+        "twin_base": "04_iadd32",
+        "group": "int_alu",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 100,
+        "word_diff_count": 2,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[23:23]",
+          "[20:20]",
+          "[15:13]",
+          "[10:10]",
+          "[2:2]",
+          "[0:0]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "07_imad32",
+        "twin_base": "06_imul32",
+        "group": "int_alu",
+        "identical": false,
+        "len_a": 100,
+        "len_b": 116,
+        "word_diff_count": 11,
+        "union_bit_ranges": [
+          "[29:28]",
+          "[25:25]",
+          "[23:23]",
+          "[20:18]",
+          "[14:10]",
+          "[7:3]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "08_fadd32",
+        "twin_base": "04_iadd32",
+        "group": "fp_alu",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 96,
+        "word_diff_count": 2,
+        "union_bit_ranges": [
+          "[28:28]",
+          "[26:26]",
+          "[24:22]",
+          "[20:18]",
+          "[13:13]",
+          "[11:11]",
+          "[9:9]",
+          "[3:0]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "09_fmul32",
+        "twin_base": "08_fadd32",
+        "group": "fp_alu",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 96,
+        "word_diff_count": 2,
+        "union_bit_ranges": [
+          "[22:22]",
+          "[14:13]",
+          "[11:11]",
+          "[7:7]",
+          "[3:3]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "10_fma32",
+        "twin_base": "09_fmul32",
+        "group": "fp_alu",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 112,
+        "word_diff_count": 10,
+        "union_bit_ranges": [
+          "[29:28]",
+          "[25:25]",
+          "[22:22]",
+          "[20:18]",
+          "[15:15]",
+          "[13:11]",
+          "[7:6]",
+          "[4:4]",
+          "[2:2]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "11_fadd32_neg_abs",
+        "twin_base": "08_fadd32",
+        "group": "fp_alu",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 96,
+        "word_diff_count": 1,
+        "union_bit_ranges": [
+          "[28:28]",
+          "[20:20]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "12_and32",
+        "twin_base": "04_iadd32",
+        "group": "bitwise",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 96,
+        "word_diff_count": 2,
+        "union_bit_ranges": [
+          "[29:28]",
+          "[26:25]",
+          "[19:16]",
+          "[14:11]",
+          "[8:8]",
+          "[6:6]",
+          "[3:3]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "13_or32",
+        "twin_base": "12_and32",
+        "group": "bitwise",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 96,
+        "word_diff_count": 2,
+        "union_bit_ranges": [
+          "[30:30]",
+          "[28:26]",
+          "[24:24]",
+          "[22:21]",
+          "[0:0]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "14_xor32",
+        "twin_base": "12_and32",
+        "group": "bitwise",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 100,
+        "word_diff_count": 2,
+        "union_bit_ranges": [
+          "[31:30]",
+          "[28:26]",
+          "[24:21]",
+          "[0:0]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "15_shl32",
+        "twin_base": "12_and32",
+        "group": "bitwise",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 96,
+        "word_diff_count": 2,
+        "union_bit_ranges": [
+          "[30:30]",
+          "[27:27]",
+          "[24:24]",
+          "[18:18]",
+          "[11:11]",
+          "[0:0]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "16_shr_u32",
+        "twin_base": "15_shl32",
+        "group": "bitwise",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 96,
+        "word_diff_count": 2,
+        "union_bit_ranges": [
+          "[30:30]",
+          "[28:26]",
+          "[24:24]",
+          "[22:21]",
+          "[18:18]",
+          "[13:11]",
+          "[6:6]",
+          "[0:0]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "17_shr_s32",
+        "twin_base": "16_shr_u32",
+        "group": "bitwise",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 100,
+        "word_diff_count": 1,
+        "union_bit_ranges": [
+          "[31:31]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "18_cmp_eq_sel",
+        "twin_base": "04_iadd32",
+        "group": "control_flow",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 112,
+        "word_diff_count": 11,
+        "union_bit_ranges": [
+          "[29:28]",
+          "[26:25]",
+          "[23:23]",
+          "[20:17]",
+          "[13:11]",
+          "[8:7]",
+          "[4:3]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "19_branch_if_else",
+        "twin_base": "18_cmp_eq_sel",
+        "group": "control_flow",
+        "identical": false,
+        "len_a": 112,
+        "len_b": 152,
+        "word_diff_count": 12,
+        "union_bit_ranges": [
+          "[31:25]",
+          "[23:23]",
+          "[20:18]",
+          "[16:16]",
+          "[14:1]"
+        ],
+        "insertions": 2,
+        "deletions": 1
+      },
+      {
+        "probe": "20_loop_4",
+        "twin_base": "19_branch_if_else",
+        "group": "control_flow",
+        "identical": false,
+        "len_a": 152,
+        "len_b": 176,
+        "word_diff_count": 25,
+        "union_bit_ranges": [
+          "[31:0]"
+        ],
+        "insertions": 3,
+        "deletions": 1
+      },
+      {
+        "probe": "21_barrier_shared",
+        "twin_base": "03a_mov_ssbo_1dw",
+        "group": "sync",
+        "identical": false,
+        "len_a": 72,
+        "len_b": 112,
+        "word_diff_count": 7,
+        "union_bit_ranges": [
+          "[29:28]",
+          "[26:25]",
+          "[23:22]",
+          "[20:17]",
+          "[15:15]",
+          "[11:8]",
+          "[6:6]",
+          "[4:2]",
+          "[0:0]"
+        ],
+        "insertions": 2,
+        "deletions": 0
+      },
+      {
+        "probe": "22_atomic_add_ssbo",
+        "twin_base": "03a_mov_ssbo_1dw",
+        "group": "atomics",
+        "identical": false,
+        "len_a": 72,
+        "len_b": 100,
+        "word_diff_count": 4,
+        "union_bit_ranges": [
+          "[20:19]",
+          "[17:17]",
+          "[12:8]"
+        ],
+        "insertions": 2,
+        "deletions": 0
+      },
+      {
+        "probe": "23_atomic_max_ssbo",
+        "twin_base": "22_atomic_add_ssbo",
+        "group": "atomics",
+        "identical": false,
+        "len_a": 100,
+        "len_b": 100,
+        "word_diff_count": 1,
+        "union_bit_ranges": [
+          "[23:22]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "24_bda_load_store_u32",
+        "twin_base": "03a_mov_ssbo_1dw",
+        "group": "bda",
+        "identical": false,
+        "len_a": 72,
+        "len_b": 72,
+        "word_diff_count": 4,
+        "union_bit_ranges": [
+          "[25:24]",
+          "[18:18]",
+          "[12:11]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "25_bda_load_store_u64",
+        "twin_base": "24_bda_load_store_u32",
+        "group": "bda",
+        "identical": false,
+        "len_a": 72,
+        "len_b": 72,
+        "word_diff_count": 8,
+        "union_bit_ranges": [
+          "[29:28]",
+          "[25:23]",
+          "[10:10]",
+          "[5:4]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "26_subgroup_id_128",
+        "twin_base": "01_store_const_0",
+        "group": "subgroup",
+        "identical": false,
+        "len_a": 56,
+        "len_b": 64,
+        "word_diff_count": 3,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[29:28]",
+          "[26:21]",
+          "[18:13]",
+          "[11:9]",
+          "[7:7]",
+          "[5:4]",
+          "[2:1]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "27_subgroup_ballot_128",
+        "twin_base": "26_subgroup_id_128",
+        "group": "subgroup",
+        "identical": false,
+        "len_a": 64,
+        "len_b": 420,
+        "word_diff_count": 6,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[29:28]",
+          "[26:17]",
+          "[15:9]",
+          "[7:7]",
+          "[5:1]"
+        ],
+        "insertions": 2,
+        "deletions": 0
+      },
+      {
+        "probe": "28_subgroup_add_128",
+        "twin_base": "26_subgroup_id_128",
+        "group": "subgroup",
+        "identical": false,
+        "len_a": 64,
+        "len_b": 88,
+        "word_diff_count": 5,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[29:28]",
+          "[26:21]",
+          "[18:17]",
+          "[15:9]",
+          "[7:7]",
+          "[5:1]"
+        ],
+        "insertions": 2,
+        "deletions": 0
+      },
+      {
+        "probe": "29_subgroup_shuffle_128",
+        "twin_base": "26_subgroup_id_128",
+        "group": "subgroup",
+        "identical": false,
+        "len_a": 64,
+        "len_b": 116,
+        "word_diff_count": 6,
+        "union_bit_ranges": [
+          "[31:28]",
+          "[26:21]",
+          "[19:9]",
+          "[7:7]",
+          "[5:0]"
+        ],
+        "insertions": 3,
+        "deletions": 0
+      },
+      {
+        "probe": "30_subgroup_shuffle_alt_128",
+        "twin_base": "29_subgroup_shuffle_128",
+        "group": "subgroup",
+        "identical": false,
+        "len_a": 116,
+        "len_b": 116,
+        "word_diff_count": 2,
+        "union_bit_ranges": [
+          "[29:29]",
+          "[2:2]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "31_subgroup_shuffle_xor_128",
+        "twin_base": "29_subgroup_shuffle_128",
+        "group": "subgroup",
+        "identical": false,
+        "len_a": 116,
+        "len_b": 80,
+        "word_diff_count": 7,
+        "union_bit_ranges": [
+          "[31:22]",
+          "[19:2]",
+          "[0:0]"
+        ],
+        "insertions": 0,
+        "deletions": 3
+      },
+      {
+        "probe": "32_subgroup_ballot_alt_128",
+        "twin_base": "27_subgroup_ballot_128",
+        "group": "subgroup",
+        "identical": false,
+        "len_a": 420,
+        "len_b": 420,
+        "word_diff_count": 2,
+        "union_bit_ranges": [
+          "[12:11]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "33_subgroup_add_alt_128",
+        "twin_base": "28_subgroup_add_128",
+        "group": "subgroup",
+        "identical": false,
+        "len_a": 88,
+        "len_b": 88,
+        "word_diff_count": 2,
+        "union_bit_ranges": [
+          "[12:11]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "34_af32_rcp",
+        "twin_base": "08_fadd32",
+        "group": "af32",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 76,
+        "word_diff_count": 5,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[28:27]",
+          "[25:23]",
+          "[18:18]",
+          "[16:16]",
+          "[11:6]",
+          "[4:2]"
+        ],
+        "insertions": 0,
+        "deletions": 1
+      },
+      {
+        "probe": "35_af32_rsq",
+        "twin_base": "34_af32_rcp",
+        "group": "af32",
+        "identical": false,
+        "len_a": 76,
+        "len_b": 76,
+        "word_diff_count": 1,
+        "union_bit_ranges": [
+          "[17:17]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "36_af32_log2",
+        "twin_base": "34_af32_rcp",
+        "group": "af32",
+        "identical": false,
+        "len_a": 76,
+        "len_b": 76,
+        "word_diff_count": 1,
+        "union_bit_ranges": [
+          "[25:25]",
+          "[17:17]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "37_af32_exp2",
+        "twin_base": "36_af32_log2",
+        "group": "af32",
+        "identical": false,
+        "len_a": 76,
+        "len_b": 80,
+        "word_diff_count": 1,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[25:25]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "38_af32_sin",
+        "twin_base": "34_af32_rcp",
+        "group": "af32",
+        "identical": false,
+        "len_a": 76,
+        "len_b": 76,
+        "word_diff_count": 1,
+        "union_bit_ranges": [
+          "[11:11]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "39_af32_cos",
+        "twin_base": "38_af32_sin",
+        "group": "af32",
+        "identical": false,
+        "len_a": 76,
+        "len_b": 76,
+        "word_diff_count": 1,
+        "union_bit_ranges": [
+          "[25:25]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "40_fop_fcomp_sel",
+        "twin_base": "08_fadd32",
+        "group": "fp_pack",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 124,
+        "word_diff_count": 11,
+        "union_bit_ranges": [
+          "[31:28]",
+          "[26:25]",
+          "[23:22]",
+          "[20:18]",
+          "[16:0]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "41_mov_pck_unpck_f16",
+        "twin_base": "08_fadd32",
+        "group": "fp_pack",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 108,
+        "word_diff_count": 8,
+        "union_bit_ranges": [
+          "[29:28]",
+          "[26:25]",
+          "[23:22]",
+          "[20:18]",
+          "[15:13]",
+          "[11:11]",
+          "[9:9]",
+          "[6:2]",
+          "[0:0]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "42_mov_pck_unpck_unorm8",
+        "twin_base": "41_mov_pck_unpck_f16",
+        "group": "fp_pack",
+        "identical": false,
+        "len_a": 108,
+        "len_b": 116,
+        "word_diff_count": 14,
+        "union_bit_ranges": [
+          "[31:28]",
+          "[26:26]",
+          "[23:0]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "43_bit_ubfe",
+        "twin_base": "16_shr_u32",
+        "group": "bit_int_ext",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 240,
+        "word_diff_count": 12,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[29:28]",
+          "[26:17]",
+          "[15:15]",
+          "[12:1]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "44_bit_ibfe",
+        "twin_base": "43_bit_ubfe",
+        "group": "bit_int_ext",
+        "identical": false,
+        "len_a": 240,
+        "len_b": 240,
+        "word_diff_count": 2,
+        "union_bit_ranges": [
+          "[21:21]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "45_bit_bfi",
+        "twin_base": "43_bit_ubfe",
+        "group": "bit_int_ext",
+        "identical": false,
+        "len_a": 240,
+        "len_b": 136,
+        "word_diff_count": 9,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[29:21]",
+          "[19:0]"
+        ],
+        "insertions": 1,
+        "deletions": 2
+      },
+      {
+        "probe": "46_int_umin_umax",
+        "twin_base": "04_iadd32",
+        "group": "bit_int_ext",
+        "identical": false,
+        "len_a": 96,
+        "len_b": 136,
+        "word_diff_count": 12,
+        "union_bit_ranges": [
+          "[31:28]",
+          "[25:23]",
+          "[20:18]",
+          "[16:1]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "47_int_icmp_lt_s32",
+        "twin_base": "18_cmp_eq_sel",
+        "group": "bit_int_ext",
+        "identical": false,
+        "len_a": 112,
+        "len_b": 112,
+        "word_diff_count": 1,
+        "union_bit_ranges": [
+          "[26:26]"
+        ],
+        "insertions": 0,
+        "deletions": 0
+      },
+      {
+        "probe": "48_atomic_and_or_xor",
+        "twin_base": "22_atomic_add_ssbo",
+        "group": "atomics_sync_ext",
+        "identical": false,
+        "len_a": 100,
+        "len_b": 176,
+        "word_diff_count": 11,
+        "union_bit_ranges": [
+          "[29:28]",
+          "[25:24]",
+          "[20:18]",
+          "[16:15]",
+          "[13:12]",
+          "[10:8]",
+          "[6:6]",
+          "[4:4]",
+          "[1:1]"
+        ],
+        "insertions": 1,
+        "deletions": 0
+      },
+      {
+        "probe": "49_atomic_xchg_cmpxchg",
+        "twin_base": "48_atomic_and_or_xor",
+        "group": "atomics_sync_ext",
+        "identical": false,
+        "len_a": 176,
+        "len_b": 148,
+        "word_diff_count": 14,
+        "union_bit_ranges": [
+          "[31:21]",
+          "[19:17]",
+          "[15:15]",
+          "[13:0]"
+        ],
+        "insertions": 2,
+        "deletions": 1
+      },
+      {
+        "probe": "50_dma_membarrier",
+        "twin_base": "21_barrier_shared",
+        "group": "atomics_sync_ext",
+        "identical": false,
+        "len_a": 112,
+        "len_b": 156,
+        "word_diff_count": 11,
+        "union_bit_ranges": [
+          "[31:24]",
+          "[22:0]"
+        ],
+        "insertions": 1,
+        "deletions": 2
+      },
+      {
+        "probe": "51_sr_wgid_xyz",
+        "twin_base": "03a_mov_ssbo_1dw",
+        "group": "sr_dot8",
+        "identical": false,
+        "len_a": 72,
+        "len_b": 164,
+        "word_diff_count": 8,
+        "union_bit_ranges": [
+          "[29:28]",
+          "[26:22]",
+          "[20:18]",
+          "[16:13]",
+          "[11:5]"
+        ],
+        "insertions": 2,
+        "deletions": 1
+      },
+      {
+        "probe": "52_dot8_u8_pack",
+        "twin_base": "07_imad32",
+        "group": "sr_dot8",
+        "identical": false,
+        "len_a": 116,
+        "len_b": 128,
+        "word_diff_count": 9,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[29:28]",
+          "[26:23]",
+          "[20:6]",
+          "[4:0]"
+        ],
+        "insertions": 1,
+        "deletions": 1
+      }
+    ]
+  },
+  "graphics_corpus": {
+    "shader_pair_count": 14,
+    "decoded_pair_count": 14,
+    "shader_pairs": [
+      {
+        "name": "g00_min_vs_fs",
+        "group": "baseline",
+        "twin_base": null,
+        "capture_status": "OK",
+        "blob_count": 5,
+        "usc_streams_decoded": 2,
+        "families": [
+          {
+            "INT": 7,
+            "EMI": 4,
+            "FOP": 1,
+            "MOV": 1,
+            "CTRL": 1
+          },
+          {
+            "FOP": 1,
+            "CTRL": 2,
+            "PSB_WR": 1
+          }
+        ]
+      },
+      {
+        "name": "g01_varying_linear",
+        "group": "varyings",
+        "twin_base": "g00_min_vs_fs",
+        "capture_status": "OK",
+        "blob_count": 5,
+        "usc_streams_decoded": 2,
+        "families": [
+          {
+            "BIT_LUT16": 2,
+            "EMI": 8,
+            "INT": 2,
+            "MOV": 6,
+            "FOP": 2,
+            "CTRL": 1
+          },
+          {
+            "ITR": 1,
+            "CTRL": 3,
+            "PSB_WR": 1
+          }
+        ]
+      },
+      {
+        "name": "g02_varying_flat",
+        "group": "varyings",
+        "twin_base": "g01_varying_linear",
+        "capture_status": "OK",
+        "blob_count": 5,
+        "usc_streams_decoded": 2,
+        "families": [
+          {
+            "BIT_LUT16": 2,
+            "EMI": 8,
+            "INT": 2,
+            "MOV": 6,
+            "FOP": 2,
+            "CTRL": 1
+          },
+          {
+            "MOV": 4,
+            "FOP": 4,
+            "CTRL": 2,
+            "PSB_WR": 1
+          }
+        ]
+      },
+      {
+        "name": "g03_varying_noperspective",
+        "group": "varyings",
+        "twin_base": "g01_varying_linear",
+        "capture_status": "OK",
+        "blob_count": 5,
+        "usc_streams_decoded": 2,
+        "families": [
+          {
+            "BIT_LUT16": 2,
+            "EMI": 8,
+            "INT": 2,
+            "MOV": 6,
+            "FOP": 2,
+            "CTRL": 1
+          },
+          {
+            "ITR": 1,
+            "CTRL": 3,
+            "PSB_WR": 1
+          }
+        ]
+      },
+      {
+        "name": "g04_fs_derivatives",
+        "group": "derivatives",
+        "twin_base": "g01_varying_linear",
+        "capture_status": "OK",
+        "blob_count": 5,
+        "usc_streams_decoded": 2,
+        "families": [
+          {
+            "BIT_LUT16": 2,
+            "EMI": 8,
+            "INT": 2,
+            "MOV": 6,
+            "FOP": 2,
+            "CTRL": 1
+          },
+          {
+            "ITR": 1,
+            "FOP": 13,
+            "CTRL": 2,
+            "PSB_WR": 1
+          }
+        ]
+      },
+      {
+        "name": "g05_fs_tex_sample2d",
+        "group": "sampling",
+        "twin_base": "g01_varying_linear",
+        "capture_status": "OK",
+        "blob_count": 5,
+        "usc_streams_decoded": 2,
+        "families": [
+          {
+            "BIT_LUT16": 2,
+            "EMI": 6,
+            "INT": 1,
+            "MOV": 4,
+            "FOP": 2,
+            "CTRL": 1
+          },
+          {
+            "ITR": 1,
+            "SMP": 1,
+            "CTRL": 3,
+            "PSB_WR": 1
+          }
+        ]
+      },
+      {
+        "name": "g06_fs_tex_sample2d_lod",
+        "group": "sampling",
+        "twin_base": "g05_fs_tex_sample2d",
+        "capture_status": "OK",
+        "blob_count": 5,
+        "usc_streams_decoded": 2,
+        "families": [
+          {
+            "BIT_LUT16": 2,
+            "EMI": 6,
+            "INT": 1,
+            "MOV": 4,
+            "FOP": 2,
+            "CTRL": 1
+          },
+          {
+            "ITR": 1,
+            "SMP": 1,
+            "CTRL": 3,
+            "PSB_WR": 1
+          }
+        ]
+      },
+      {
+        "name": "g07_fs_tex_sample2d_bias",
+        "group": "sampling",
+        "twin_base": "g05_fs_tex_sample2d",
+        "capture_status": "OK",
+        "blob_count": 5,
+        "usc_streams_decoded": 2,
+        "families": [
+          {
+            "BIT_LUT16": 2,
+            "EMI": 6,
+            "INT": 1,
+            "MOV": 4,
+            "FOP": 2,
+            "CTRL": 1
+          },
+          {
+            "ITR": 1,
+            "SMP": 1,
+            "CTRL": 3,
+            "PSB_WR": 1
+          }
+        ]
+      },
+      {
+        "name": "g08_fs_discard_atst",
+        "group": "isp_feedback",
+        "twin_base": "g01_varying_linear",
+        "capture_status": "OK",
+        "blob_count": 5,
+        "usc_streams_decoded": 2,
+        "families": [
+          {
+            "BIT_LUT16": 2,
+            "EMI": 8,
+            "INT": 2,
+            "MOV": 6,
+            "FOP": 2,
+            "CTRL": 1
+          },
+          {
+            "ITR": 2,
+            "FOP": 3,
+            "CTRL": 4,
+            "EMI": 1,
+            "COND": 1,
+            "PSB_WR": 1
+          }
+        ]
+      },
+      {
+        "name": "g09_fs_fragdepth",
+        "group": "isp_feedback",
+        "twin_base": "g01_varying_linear",
+        "capture_status": "OK",
+        "blob_count": 5,
+        "usc_streams_decoded": 2,
+        "families": [
+          {
+            "BIT_LUT16": 2,
+            "EMI": 8,
+            "INT": 2,
+            "MOV": 6,
+            "FOP": 2,
+            "CTRL": 1
+          },
+          {
+            "ITR": 2,
+            "FOP": 4,
+            "CTRL": 3,
+            "EMI": 1,
+            "PSB_WR": 1
+          }
+        ]
+      },
+      {
+        "name": "g10_fs_builtins",
+        "group": "fs_builtins",
+        "twin_base": "g01_varying_linear",
+        "capture_status": "OK",
+        "blob_count": 5,
+        "usc_streams_decoded": 2,
+        "families": [
+          {
+            "BIT_LUT16": 2,
+            "EMI": 4,
+            "INT": 1,
+            "MOV": 2,
+            "FOP": 2,
+            "CTRL": 1
+          },
+          {
+            "INT": 2,
+            "FOP": 3,
+            "CTRL": 2,
+            "PSB_WR": 1
+          }
+        ]
+      },
+      {
+        "name": "g11_fs_subpass_psb_rd",
+        "group": "pixel_io",
+        "twin_base": "g01_varying_linear",
+        "capture_status": "OK",
+        "blob_count": 5,
+        "usc_streams_decoded": 2,
+        "families": [
+          {
+            "BIT_LUT16": 2,
+            "EMI": 8,
+            "INT": 2,
+            "MOV": 6,
+            "FOP": 2,
+            "CTRL": 1
+          },
+          {
+            "ITR": 1,
+            "CTRL": 2,
+            "PSB_RD": 1,
+            "MOV": 1,
+            "FOP": 4,
+            "PSB_WR": 1
+          }
+        ]
+      },
+      {
+        "name": "g12_fs_mrt_2rt",
+        "group": "pixel_io",
+        "twin_base": "g01_varying_linear",
+        "capture_status": "OK",
+        "blob_count": 5,
+        "usc_streams_decoded": 2,
+        "families": [
+          {
+            "BIT_LUT16": 2,
+            "EMI": 8,
+            "INT": 2,
+            "MOV": 6,
+            "FOP": 2,
+            "CTRL": 1
+          },
+          {
+            "ITR": 2,
+            "FOP": 8,
+            "CTRL": 2,
+            "PSB_WR": 2
+          }
+        ]
+      },
+      {
+        "name": "g13_vs_vtx_attrib",
+        "group": "vertex_input",
+        "twin_base": "g01_varying_linear",
+        "capture_status": "OK",
+        "blob_count": 5,
+        "usc_streams_decoded": 2,
+        "families": [
+          {
+            "BIT_LUT16": 2,
+            "EMI": 8,
+            "MOV": 2,
+            "FOP": 2,
+            "CTRL": 1
+          },
+          {
+            "ITR": 1,
+            "CTRL": 3,
+            "PSB_WR": 1
+          }
+        ]
+      }
+    ],
+    "shader_twin_diffs": [
+      {
+        "probe": "g01_varying_linear",
+        "twin_base": "g00_min_vs_fs",
+        "binary_index": 0,
+        "word_diff_count": 10,
+        "union_bit_ranges": [
+          "[31:0]"
+        ]
+      },
+      {
+        "probe": "g01_varying_linear",
+        "twin_base": "g00_min_vs_fs",
+        "binary_index": 1,
+        "word_diff_count": 3,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[29:29]",
+          "[26:26]",
+          "[24:20]",
+          "[17:9]",
+          "[7:7]",
+          "[5:4]",
+          "[2:0]"
+        ]
+      },
+      {
+        "probe": "g02_varying_flat",
+        "twin_base": "g01_varying_linear",
+        "binary_index": 1,
+        "word_diff_count": 3,
+        "union_bit_ranges": [
+          "[31:29]",
+          "[24:24]",
+          "[20:19]",
+          "[17:17]",
+          "[15:9]",
+          "[7:4]",
+          "[2:1]"
+        ]
+      },
+      {
+        "probe": "g03_varying_noperspective",
+        "twin_base": "g01_varying_linear",
+        "binary_index": 1,
+        "word_diff_count": 1,
+        "union_bit_ranges": [
+          "[20:20]",
+          "[16:16]"
+        ]
+      },
+      {
+        "probe": "g04_fs_derivatives",
+        "twin_base": "g01_varying_linear",
+        "binary_index": 1,
+        "word_diff_count": 3,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[29:29]",
+          "[26:26]",
+          "[24:24]",
+          "[20:20]",
+          "[18:17]",
+          "[15:13]",
+          "[11:0]"
+        ]
+      },
+      {
+        "probe": "g05_fs_tex_sample2d",
+        "twin_base": "g01_varying_linear",
+        "binary_index": 0,
+        "word_diff_count": 16,
+        "union_bit_ranges": [
+          "[31:0]"
+        ]
+      },
+      {
+        "probe": "g05_fs_tex_sample2d",
+        "twin_base": "g01_varying_linear",
+        "binary_index": 1,
+        "word_diff_count": 2,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[28:28]",
+          "[25:25]",
+          "[23:23]",
+          "[19:19]",
+          "[15:15]",
+          "[13:11]",
+          "[7:5]",
+          "[3:1]"
+        ]
+      },
+      {
+        "probe": "g06_fs_tex_sample2d_lod",
+        "twin_base": "g05_fs_tex_sample2d",
+        "binary_index": 1,
+        "word_diff_count": 1,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[25:23]"
+        ]
+      },
+      {
+        "probe": "g07_fs_tex_sample2d_bias",
+        "twin_base": "g05_fs_tex_sample2d",
+        "binary_index": 1,
+        "word_diff_count": 1,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[25:23]"
+        ]
+      },
+      {
+        "probe": "g08_fs_discard_atst",
+        "twin_base": "g01_varying_linear",
+        "binary_index": 1,
+        "word_diff_count": 3,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[29:29]",
+          "[26:23]",
+          "[21:20]",
+          "[17:13]",
+          "[11:0]"
+        ]
+      },
+      {
+        "probe": "g09_fs_fragdepth",
+        "twin_base": "g01_varying_linear",
+        "binary_index": 1,
+        "word_diff_count": 2,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[20:20]",
+          "[17:16]",
+          "[14:13]",
+          "[11:4]",
+          "[2:1]"
+        ]
+      },
+      {
+        "probe": "g10_fs_builtins",
+        "twin_base": "g01_varying_linear",
+        "binary_index": 0,
+        "word_diff_count": 13,
+        "union_bit_ranges": [
+          "[31:0]"
+        ]
+      },
+      {
+        "probe": "g10_fs_builtins",
+        "twin_base": "g01_varying_linear",
+        "binary_index": 1,
+        "word_diff_count": 3,
+        "union_bit_ranges": [
+          "[31:28]",
+          "[25:23]",
+          "[20:19]",
+          "[17:16]",
+          "[14:1]"
+        ]
+      },
+      {
+        "probe": "g11_fs_subpass_psb_rd",
+        "twin_base": "g01_varying_linear",
+        "binary_index": 1,
+        "word_diff_count": 4,
+        "union_bit_ranges": [
+          "[31:30]",
+          "[23:21]",
+          "[18:11]",
+          "[9:3]",
+          "[1:1]"
+        ]
+      },
+      {
+        "probe": "g12_fs_mrt_2rt",
+        "twin_base": "g01_varying_linear",
+        "binary_index": 1,
+        "word_diff_count": 3,
+        "union_bit_ranges": [
+          "[31:31]",
+          "[25:25]",
+          "[22:22]",
+          "[20:16]",
+          "[14:13]",
+          "[11:1]"
+        ]
+      },
+      {
+        "probe": "g13_vs_vtx_attrib",
+        "twin_base": "g01_varying_linear",
+        "binary_index": 0,
+        "word_diff_count": 19,
+        "union_bit_ranges": [
+          "[31:0]"
+        ]
+      }
+    ],
+    "state_twin_diffs": [
+      {
+        "state_twin": "s01_cull_back",
+        "twin_base": "s00_base_tri_nocull",
+        "delta_desc": "1-state twin: CULL_MODE_BACK_BIT (PPP_CTRL.cullmode)",
+        "pipeline_binary_diffs": [
+          {
+            "binary_index": 0,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 1,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 2,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 3,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 4,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          }
+        ],
+        "pipeline_cache_diff": {
+          "identical": true,
+          "len_delta": 0,
+          "word_diff_count": 0,
+          "union_bit_ranges": []
+        }
+      },
+      {
+        "state_twin": "s02_cull_front_cw",
+        "twin_base": "s00_base_tri_nocull",
+        "delta_desc": "1-state twin: CULL_MODE_FRONT_BIT + FRONT_FACE_CLOCKWISE (PPP_CTRL.cullmode + winding)",
+        "pipeline_binary_diffs": [
+          {
+            "binary_index": 0,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 1,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 2,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 3,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 4,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          }
+        ],
+        "pipeline_cache_diff": {
+          "identical": true,
+          "len_delta": 0,
+          "word_diff_count": 0,
+          "union_bit_ranges": []
+        }
+      },
+      {
+        "state_twin": "s03_topo_strip",
+        "twin_base": "s00_base_tri_nocull",
+        "delta_desc": "1-state twin: PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP (DCE_DRAW0.primitive_topology)",
+        "pipeline_binary_diffs": [
+          {
+            "binary_index": 0,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 1,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 2,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 3,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 4,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          }
+        ],
+        "pipeline_cache_diff": {
+          "identical": false,
+          "len_delta": 0,
+          "word_diff_count": 8,
+          "union_bit_ranges": [
+            "[31:0]"
+          ]
+        }
+      },
+      {
+        "state_twin": "s04_topo_line",
+        "twin_base": "s00_base_tri_nocull",
+        "delta_desc": "1-state twin: PRIMITIVE_TOPOLOGY_LINE_LIST (DCE_DRAW0.primitive_topology)",
+        "pipeline_binary_diffs": [
+          {
+            "binary_index": 0,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 1,
+            "identical": false,
+            "len_delta": 0,
+            "word_diff_count": 1,
+            "union_bit_ranges": [
+              "[9:8]"
+            ]
+          },
+          {
+            "binary_index": 2,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 3,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 4,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          }
+        ],
+        "pipeline_cache_diff": {
+          "identical": false,
+          "len_delta": 0,
+          "word_diff_count": 9,
+          "union_bit_ranges": [
+            "[31:0]"
+          ]
+        }
+      },
+      {
+        "state_twin": "s05_depth_less_write",
+        "twin_base": "s00_base_tri_nocull",
+        "delta_desc": "1-state twin: depthTestEnable=1, depthWriteEnable=1, LESS (ISPA.dcmpmode/dwritedisable)",
+        "pipeline_binary_diffs": [
+          {
+            "binary_index": 0,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 1,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 2,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 3,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 4,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          }
+        ],
+        "pipeline_cache_diff": {
+          "identical": false,
+          "len_delta": 0,
+          "word_diff_count": 8,
+          "union_bit_ranges": [
+            "[31:0]"
+          ]
+        }
+      },
+      {
+        "state_twin": "s06_depth_greater_nowrite",
+        "twin_base": "s05_depth_less_write",
+        "delta_desc": "1-state twin: depthWriteEnable=0, GREATER (ISPA.dcmpmode/dwritedisable)",
+        "pipeline_binary_diffs": [
+          {
+            "binary_index": 0,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 1,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 2,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 3,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 4,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          }
+        ],
+        "pipeline_cache_diff": {
+          "identical": false,
+          "len_delta": 0,
+          "word_diff_count": 8,
+          "union_bit_ranges": [
+            "[31:0]"
+          ]
+        }
+      },
+      {
+        "state_twin": "s07_depth_bias",
+        "twin_base": "s05_depth_less_write",
+        "delta_desc": "1-state twin: depthBiasEnable=1 (ISPCTL.dbenable + DCE_DEPTH_BIAS0/1)",
+        "pipeline_binary_diffs": [
+          {
+            "binary_index": 0,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 1,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 2,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 3,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 4,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          }
+        ],
+        "pipeline_cache_diff": {
+          "identical": false,
+          "len_delta": 0,
+          "word_diff_count": 8,
+          "union_bit_ranges": [
+            "[31:0]"
+          ]
+        }
+      },
+      {
+        "state_twin": "s08_stencil_two_sided",
+        "twin_base": "s05_depth_less_write",
+        "delta_desc": "1-state twin: stencilTestEnable=1 front/back distinct ops (ISPCTL.two_sided + ISPB)",
+        "pipeline_binary_diffs": [
+          {
+            "binary_index": 0,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 1,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 2,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 3,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 4,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          }
+        ],
+        "pipeline_cache_diff": {
+          "identical": true,
+          "len_delta": 0,
+          "word_diff_count": 0,
+          "union_bit_ranges": []
+        }
+      },
+      {
+        "state_twin": "s09_blend_alpha",
+        "twin_base": "s00_base_tri_nocull",
+        "delta_desc": "1-state twin: SRC_ALPHA/ONE_MINUS_SRC_ALPHA color blend (PSB_WR blend / PBE)",
+        "pipeline_binary_diffs": [
+          {
+            "binary_index": 0,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 1,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 2,
+            "identical": false,
+            "len_delta": 0,
+            "word_diff_count": 1,
+            "union_bit_ranges": [
+              "[8:8]"
+            ]
+          },
+          {
+            "binary_index": 3,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 4,
+            "identical": false,
+            "len_delta": 4,
+            "word_diff_count": 3,
+            "union_bit_ranges": [
+              "[31:31]",
+              "[29:28]",
+              "[21:21]",
+              "[14:14]",
+              "[8:8]",
+              "[5:2]"
+            ]
+          }
+        ],
+        "pipeline_cache_diff": {
+          "identical": false,
+          "len_delta": 4,
+          "word_diff_count": 12,
+          "union_bit_ranges": [
+            "[31:0]"
+          ]
+        }
+      },
+      {
+        "state_twin": "s10_msaa_4x",
+        "twin_base": "s00_base_tri_nocull",
+        "delta_desc": "1-state twin: VK_SAMPLE_COUNT_4_BIT (ISP_AA / TE_AA / DCE_SAMPLE_MASK)",
+        "pipeline_binary_diffs": [
+          {
+            "binary_index": 0,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 1,
+            "identical": false,
+            "len_delta": 0,
+            "word_diff_count": 1,
+            "union_bit_ranges": [
+              "[8:8]"
+            ]
+          },
+          {
+            "binary_index": 2,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 3,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 4,
+            "identical": false,
+            "len_delta": -4,
+            "word_diff_count": 3,
+            "union_bit_ranges": [
+              "[31:31]",
+              "[2:2]",
+              "[0:0]"
+            ]
+          }
+        ],
+        "pipeline_cache_diff": {
+          "identical": false,
+          "len_delta": -4,
+          "word_diff_count": 12,
+          "union_bit_ranges": [
+            "[31:0]"
+          ]
+        }
+      },
+      {
+        "state_twin": "s11_fmt_rgba16f",
+        "twin_base": "s00_base_tri_nocull",
+        "delta_desc": "1-state twin: R16G16B16A16_SFLOAT color attachment (PBE packmode / PSB_WR fmt)",
+        "pipeline_binary_diffs": [
+          {
+            "binary_index": 0,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 1,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 2,
+            "identical": false,
+            "len_delta": 0,
+            "word_diff_count": 1,
+            "union_bit_ranges": [
+              "[1:1]"
+            ]
+          },
+          {
+            "binary_index": 3,
+            "identical": true,
+            "len_delta": 0,
+            "word_diff_count": 0,
+            "union_bit_ranges": []
+          },
+          {
+            "binary_index": 4,
+            "identical": false,
+            "len_delta": -4,
+            "word_diff_count": 3,
+            "union_bit_ranges": [
+              "[31:31]",
+              "[9:9]",
+              "[2:2]"
+            ]
+          }
+        ],
+        "pipeline_cache_diff": {
+          "identical": false,
+          "len_delta": -4,
+          "word_diff_count": 12,
+          "union_bit_ranges": [
+            "[31:0]"
+          ]
+        }
+      }
+    ]
+  },
+  "observed_isa": {
+    "families": [
+      "AF32",
+      "AP",
+      "BIT_LUT16",
+      "COND",
+      "CTRL",
+      "DMA",
+      "DOT8",
+      "EMI",
+      "FOP",
+      "INT",
+      "ITR",
+      "MOV",
+      "PSB_RD",
+      "PSB_WR",
+      "SMP"
+    ],
+    "banks": {
+      "CS": 65,
+      "SLOT": 194,
+      "NONE": 986,
+      "IMM": 965,
+      "INTERNAL": 288,
+      "VI": 663,
+      "SC": 881,
+      "SH": 431,
+      "TEMP": 373,
+      "SR": 18,
+      "CF": 32,
+      "BIT_PRED_DST": 2
+    },
+    "special_registers": {
+      "sr14": 15,
+      "sr27": 1,
+      "sr8": 1,
+      "sr29": 1
+    },
+    "special_constants_count": 25,
+    "mesa_family_coverage": {
+      "CTRL": {
+        "observed_in_blackbox_probes": true,
+        "observed_inst_count": 131,
+        "opcodes": {
+          "END": 84,
+          "NOP": 19,
+          "BR": 12,
+          "OLCHK": 16
+        }
+      },
+      "COND": {
+        "observed_in_blackbox_probes": true,
+        "observed_inst_count": 9,
+        "opcodes": {
+          "CNDST": 5,
+          "CNDLT": 1,
+          "CNDEND": 3
+        }
+      },
+      "FOP": {
+        "observed_in_blackbox_probes": true,
+        "observed_inst_count": 123,
+        "opcodes": {
+          "FADD": 24,
+          "FMUL": 19,
+          "FMAD": 7,
+          "FMOV": 53,
+          "FMOVC_PRED": 4,
+          "FOP5": 3,
+          "FOP6": 2,
+          "FCOMP": 2,
+          "FDSX_FINE": 4,
+          "FDSY_FINE": 4,
+          "FMOVC": 1
+        }
+      },
+      "AF32": {
+        "observed_in_blackbox_probes": true,
+        "observed_inst_count": 6,
+        "opcodes": {
+          "FRCP": 1,
+          "FRSQ": 1,
+          "FLOG": 1,
+          "FEXP": 1,
+          "FSIN": 1,
+          "FCOS": 1
+        }
+      },
+      "INT": {
+        "observed_in_blackbox_probes": true,
+        "observed_inst_count": 187,
+        "opcodes": {
+          "ALU:IMOV": 133,
+          "ALU:IMAD_OR_LT": 10,
+          "ALU:IMAD64_OR_GT_OR_MIN": 15,
+          "ALU:GTE": 2,
+          "CMP:IMAD64_OR_GT_OR_MIN": 22,
+          "ALU:IADD": 2,
+          "CMP:IMOV": 1,
+          "ALU:MOV_OR_TIMER": 2
+        }
+      },
+      "DOT8": {
+        "observed_in_blackbox_probes": true,
+        "observed_inst_count": 1,
+        "opcodes": {
+          "udot8_sm=0": 1
+        }
+      },
+      "BIT_LUT32": {
+        "observed_in_blackbox_probes": false,
+        "observed_inst_count": 0,
+        "opcodes": {}
+      },
+      "BIT_LUT16": {
+        "observed_in_blackbox_probes": true,
+        "observed_inst_count": 79,
+        "opcodes": {
+          "sh_c=0": 71,
+          "sh_c=2": 3,
+          "sh_c=3": 3,
+          "sh_c=6": 2
+        }
+      },
+      "MOV": {
+        "observed_in_blackbox_probes": true,
+        "observed_inst_count": 137,
+        "opcodes": {
+          "mode=0:fmt=#0:bst=#1": 62,
+          "mode=2:fmt=#0:bst=#1": 3,
+          "mode=1:fmt=#0:bst=#1": 41,
+          "mode=0:fmt=#95:bst=#4": 2,
+          "mode=0:fmt=#59:bst=#4": 1,
+          "mode=0:fmt=#0:bst=#3": 1,
+          "mode=1:fmt=#0:bst=#2": 13,
+          "mode=0:fmt=#90:bst=#1": 14
+        }
+      },
+      "DMA": {
+        "observed_in_blackbox_probes": true,
+        "observed_inst_count": 156,
+        "opcodes": {
+          "ST": 55,
+          "LD": 91,
+          "ATOM32.ADD": 1,
+          "ATOM32.UMAX": 1,
+          "ATOM32.AND": 1,
+          "ATOM32.OR": 1,
+          "ATOM32.XOR": 1,
+          "ATOM32.XCHG": 3,
+          "ATOM32.CMPXCHG": 1,
+          "MEMBARRIER3": 1
+        }
+      },
+      "EMI": {
+        "observed_in_blackbox_probes": true,
+        "observed_inst_count": 100,
+        "opcodes": {
+          "op=14": 84,
+          "op=20": 14,
+          "op=4": 1,
+          "op=6": 1
+        }
+      },
+      "ITR": {
+        "observed_in_blackbox_probes": true,
+        "observed_inst_count": 14,
+        "opcodes": {
+          "mode=0": 14
+        }
+      },
+      "SMP": {
+        "observed_in_blackbox_probes": true,
+        "observed_inst_count": 3,
+        "opcodes": {
+          "dmn=1:lodm=3": 1,
+          "dmn=1:lodm=1": 1,
+          "dmn=1:lodm=0": 1
+        }
+      },
+      "PSB_WR": {
+        "observed_in_blackbox_probes": true,
+        "observed_inst_count": 15,
+        "opcodes": {
+          "mode=1:64b=0": 1,
+          "mode=1:64b=1": 14
+        }
+      },
+      "PSB_RD": {
+        "observed_in_blackbox_probes": true,
+        "observed_inst_count": 1,
+        "opcodes": {
+          "64b=0": 1
+        }
+      },
+      "AP": {
+        "observed_in_blackbox_probes": true,
+        "observed_inst_count": 2,
+        "opcodes": {
+          "op=0": 2
+        }
+      }
+    }
+  },
+  "hw_execution": {
+    "schema_version": 1,
+    "device": {
+      "device_name": "PowerVR C-Series CXTP-48-1536 MC1",
+      "vendor_id": "0x1010",
+      "device_id": "0x70061042",
+      "api_version": "1.4.344",
+      "driver_version": "0x006a5136",
+      "driver_name": "PowerVR C-Series Vulkan Driver",
+      "driver_info": "26.1@6967606",
+      "subgroup_size": 128
+    },
+    "summary": {
+      "total": 18,
+      "pass": 18,
+      "fail": 0,
+      "skip": 0
+    },
+    "tests": [
+      {
+        "name": "hw_compute_int_alu",
+        "status": "PASS",
+        "checksum": "0x44c89475",
+        "detail": "6 INT probes x 128 lanes bit-exact"
+      },
+      {
+        "name": "hw_compute_fp_alu_pack",
+        "status": "PASS",
+        "checksum": "0xe812b476",
+        "detail": "7 FOP + F16/UNORM8 pack probes x 128 lanes"
+      },
+      {
+        "name": "hw_compute_af32",
+        "status": "PASS",
+        "checksum": "0xf5755abf",
+        "detail": "6 AF32 transcendentals (rcp/rsq/log2/exp2/sin/cos)"
+      },
+      {
+        "name": "hw_compute_bitwise_bitfield",
+        "status": "PASS",
+        "checksum": "0x33374488",
+        "detail": "9 BIT probes (logic/shifts/ubfe/ibfe/bfi) bit-exact"
+      },
+      {
+        "name": "hw_compute_control_flow",
+        "status": "PASS",
+        "checksum": "0xcf947135",
+        "detail": "csel + divergent if/else + dynamic loop bit-exact"
+      },
+      {
+        "name": "hw_compute_shared_mem_barrier",
+        "status": "PASS",
+        "checksum": "0xd56a8e7c",
+        "detail": "CS shared-mem reverse + WGBARRIER + memoryBarrierBuffer"
+      },
+      {
+        "name": "hw_compute_dma_atomics_bda",
+        "status": "PASS",
+        "checksum": "0xb42cf95f",
+        "detail": "DMA 1/2/4dw + 7 atomics + BDA u32/u64 bit-exact"
+      },
+      {
+        "name": "hw_compute_sr_wgid_indirect",
+        "status": "PASS",
+        "checksum": "0x59fd6cda",
+        "detail": "3D workgroup (2,2,2) direct + vkCmdDispatchIndirect"
+      },
+      {
+        "name": "hw_compute_subgroup_128",
+        "status": "PASS",
+        "checksum": "0xafae5c3e",
+        "detail": "128-wide laneID + ballot + add + shuffle/xor"
+      },
+      {
+        "name": "hw_compute_dot8",
+        "status": "PASS",
+        "checksum": "0x3ce7ae10",
+        "detail": "dotPacked4x8AccSatEXT x 128 lanes bit-exact"
+      },
+      {
+        "name": "hw_gfx_vdm_draw_indexed_indirect",
+        "status": "PASS",
+        "checksum": "0x36be6de0",
+        "detail": "DrawIndexed + primRestart + DrawIndirect + VTX attrib"
+      },
+      {
+        "name": "hw_gfx_ppp_cull_winding",
+        "status": "PASS",
+        "checksum": "0x19353091",
+        "detail": "SR_FACE_ORIENT + SR_PIX_X/Y + PPP cull/winding"
+      },
+      {
+        "name": "hw_gfx_ppp_varyings_deriv",
+        "status": "PASS",
+        "checksum": "0x8a8cad9b",
+        "detail": "ITR linear/flat/noperspective + FOP dFdx/dFdy"
+      },
+      {
+        "name": "hw_gfx_isp_depth_stencil_zls",
+        "status": "PASS",
+        "checksum": "0xa69f4489",
+        "detail": "ZLS D32S8 store/load + gl_FragDepth + discard ATST + stencil"
+      },
+      {
+        "name": "hw_gfx_dce_scissor_viewport",
+        "status": "PASS",
+        "checksum": "0x46617435",
+        "detail": "Scissor rect [20..44] clips outside pixels"
+      },
+      {
+        "name": "hw_gfx_pbe_formats_mrt_blend_subpass",
+        "status": "PASS",
+        "checksum": "0x0eaafd9c",
+        "detail": "MRT 2-RT + alpha blend + 2-subpass PSB_RD"
+      },
+      {
+        "name": "hw_gfx_msaa_4x_resolve",
+        "status": "PASS",
+        "checksum": "0x4610a445",
+        "detail": "4x MSAA sampleMask=0x5 + resolve attachment"
+      },
+      {
+        "name": "hw_gfx_texstate_sample2d",
+        "status": "PASS",
+        "checksum": "0xdb152beb",
+        "detail": "4-mip TEXSTATE + ISA_SMP normal/lod/bias"
+      }
+    ]
+  }
+}

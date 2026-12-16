@@ -13,6 +13,8 @@
 | --- | --- |
 | `[V-GPL]` | Confirmed directly from GPL-licensed kernel driver (`pvrsrvkm`) MMIO/reset/init sequences |
 | `[V-BIN]` | Confirmed directly from stock Volcanic `25.3@6908880` command-stream/state emitters and `.rodata` lookup tables |
+| `[V-PROBE]` | Confirmed via public Khronos `VK_KHR_pipeline_binary` / `vkGetPipelineCacheData` differential state-twin captures (`s00..s11`, `g00..g13`) |
+| `[V-HW]` | Confirmed by live `vkQueueSubmit` GPU compute and 64×64 offscreen 3D render-pass execution + host readback on stock `CXTP-48-1536 MC1` (`18 PASS / 0 FAIL / 0 SKIP`) |
 | `[OPEN]` | Exact bit name or unused sub-bit not individually toggled in observed emitters; hardware bit position/mask bounded where noted |
 
 | Delta Tag | Meaning (vs. Mesa `rogue/*.xml`, or vs. upstream `volcanic/*.xml` where noted) |
@@ -32,13 +34,13 @@
 
 | Gap ID | Target Surface | Status | Architectural Delta vs. Rogue / Upstream Mesa | Provenance |
 | --- | --- | --- | --- | --- |
-| `[GAP-CSB-VDM]` | `csbgen/volcanic/vdm.xml` (DCE 64-bit stream) | **CLOSED** | **Complete architectural break**: Rogue 32-bit `VDMCTRL` replaced by **two-level 64-bit QWORD DCE (Draw Call Engine)** (`Handle Buffer` + 10 opcodes `0x01, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0c`) + indirect/indexed argument descriptors | `[V-BIN]` (3 minor `[OPEN]` sub-flags) |
-| `[GAP-CSB-PPP]` | `csbgen/volcanic/ppp.xml` (`TA` / `PPP_STATE`) | **CLOSED** | Header layout preserved, but **PDS state split into indirect 16B Pixel Shader Descriptor Table** (`HEADER[7..8]`), **FSR packed in `HEADER[8]`**, `ISPCTL.upass` widened to 8b (`[27:20]`), `ISPA.passtype` moved (`[27:25]`), `tagwritedisable` moved `ISPCTL[21] -> ISPA[24]`, 10-bit 32K tile clips | `[V-BIN]` (2 minor `[OPEN]` bits) |
+| `[GAP-CSB-VDM]` | `csbgen/volcanic/vdm.xml` (DCE 64-bit stream) | **CLOSED** | **Complete architectural break**: Rogue 32-bit `VDMCTRL` replaced by **two-level 64-bit QWORD DCE (Draw Call Engine)** (`Handle Buffer` + 10 opcodes `0x01, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0c`) + indirect/indexed argument descriptors | `[V-BIN]` `[V-PROBE]` `[V-HW]` (3 minor `[OPEN]` sub-flags) |
+| `[GAP-CSB-PPP]` | `csbgen/volcanic/ppp.xml` (`TA` / `PPP_STATE`) | **CLOSED** | Header layout preserved, but **PDS state split into indirect 16B Pixel Shader Descriptor Table** (`HEADER[7..8]`), **FSR packed in `HEADER[8]`**, `ISPCTL.upass` widened to 8b (`[27:20]`), `ISPA.passtype` moved (`[27:25]`), `tagwritedisable` moved `ISPCTL[21] -> ISPA[24]`, 10-bit 32K tile clips | `[V-BIN]` `[V-PROBE]` `[V-HW]` (2 minor `[OPEN]` bits) |
 | `[GAP-CR-SOFT-RESET]` | `csbgen/volcanic/cr.xml` (`SOFT_RESET`) | **CLOSED (boot-ready)** | Exact 64-bit `SOFT_RESET` (`0x0100`) valid mask `0x7fffffe0_007bdeff`, `SOFT_RESET2` (`0x0108`) mask `0xffffffff`, SPU/Jones reset regs (`0x0630/0x0640/0x0650`), bit `37` = FW CPU (`GARTEN_EN`), and exact 6-step `RGXStart` sequence | `[V-GPL]` (individual domain names outside bit 37 `[OPEN]`) |
-| `[GAP-CR-ISP-S7]` | `csbgen/volcanic/cr.xml` (`S7_TOP` ISP / ZLS) | **CLOSED** | 32K screen (`15b` coords), `ISP_CTL` tiles-in-flight at `[31:16]`, `ISP_AA`/`TE_AA` unchanged, **ZLS v2 split into 32-bit `ISP_ZLSCTL` + 3×64-bit `ZLS_WORD0..2`** | `[V-BIN]` (1 `[OPEN]` sub-bit) |
-| `[GAP-CR-PBE-WORDS]` | `csbgen/volcanic/pbestate.xml` | **CLOSED** | Upstream XML only had `STATE_WORD0` (with wrong `shift=2`!). Full **3×32-bit `STATE_WORD0..2`** (byte-addressed 48-bit VA) + **3×64-bit `REG_WORD0..2`** (16-bit clip rects, 16-bit stride, 5-bit log2 dims) | `[V-BIN]` |
-| `[GAP-ISA-6]` | `csbgen/volcanic/texstate.xml` & `pco/usclib/tex.cl` | **CLOSED** | Unblocks `usclib_volcanic_tex_state_samples` (`IMAGE_WORD2[7:6]` = `smpcnt`). **Critical upstream XML bug found**: on `DXT-48-1536`, `IMAGE_WORD0` `width=[41:27]` (15b) & `height=[56:42]` (15b), `IMAGE_WORD1` is raw byte VA (`[44:0]` + `[45]=VA[47]`), plus missing `IMAGE_WORD3` & `SAMPLER_WORD1` | `[V-BIN]` |
-| `cdm.xml` / `pds.xml` Delta Check | `csbgen/volcanic/{cdm,pds}.xml` | **CLOSED** | **`pds.xml` matches 100%**. **`cdm.xml` has 5 critical deltas**: `KERNEL0` `block_type=3` (extended/fence), `usc_unified_size` widened to 8b (`[19:12]`), missing `KERNEL0` `[28]/[27]/[21:20]`, missing `KERNEL1[1]` (`usc_common_shared`), missing `KERNEL8` `usc_common_size[10:0]` & `event_type[12:11]`; `LMTerminateWords` is a no-op | `[V-BIN]` |
+| `[GAP-CR-ISP-S7]` | `csbgen/volcanic/cr.xml` (`S7_TOP` ISP / ZLS) | **CLOSED** | 32K screen (`15b` coords), `ISP_CTL` tiles-in-flight at `[31:16]`, `ISP_AA`/`TE_AA` unchanged, **ZLS v2 split into 32-bit `ISP_ZLSCTL` + 3×64-bit `ZLS_WORD0..2`** | `[V-BIN]` `[V-PROBE]` `[V-HW]` (1 `[OPEN]` sub-bit) |
+| `[GAP-CR-PBE-WORDS]` | `csbgen/volcanic/pbestate.xml` | **CLOSED** | Upstream XML only had `STATE_WORD0` (with wrong `shift=2`!). Full **3×32-bit `STATE_WORD0..2`** (byte-addressed 48-bit VA) + **3×64-bit `REG_WORD0..2`** (16-bit clip rects, 16-bit stride, 5-bit log2 dims) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
+| `[GAP-ISA-6]` | `csbgen/volcanic/texstate.xml` & `pco/usclib/tex.cl` | **CLOSED** | Unblocks `usclib_volcanic_tex_state_samples` (`IMAGE_WORD2[7:6]` = `smpcnt`). **Critical upstream XML bug found**: on `DXT-48-1536`, `IMAGE_WORD0` `width=[41:27]` (15b) & `height=[56:42]` (15b), `IMAGE_WORD1` is raw byte VA (`[44:0]` + `[45]=VA[47]`), plus missing `IMAGE_WORD3` & `SAMPLER_WORD1` | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
+| `cdm.xml` / `pds.xml` Delta Check | `csbgen/volcanic/{cdm,pds}.xml` | **CLOSED** | **`pds.xml` matches 100%**. **`cdm.xml` has 5 critical deltas**: `KERNEL0` `block_type=3` (extended/fence), `usc_unified_size` widened to 8b (`[19:12]`), missing `KERNEL0` `[28]/[27]/[21:20]`, missing `KERNEL1[1]` (`usc_common_shared`), missing `KERNEL8` `usc_common_size[10:0]` & `event_type[12:11]`; `LMTerminateWords` is a no-op | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 
 ---
 
@@ -568,3 +570,20 @@ Upstream `volcanic/texstate.xml` targets an earlier 14-bit (`16K`) Volcanic core
 4. **Complete `csbgen/volcanic/pbestate.xml`**: Fix `STATE_WORD0` to `shift="0"`, add `STATE_WORD1..2` and 64-bit `REG_WORD0..2` from Section 5.
 5. **Update `csbgen/volcanic/cdm.xml`**: Add `BLOCK_TYPE=3`, widen `KERNEL0.usc_unified_size` to `[19:12]`, add `KERNEL0[28]/[27]/[21:20]`, `KERNEL1[1]`, and `KERNEL8` `usc_common_size[10:0]` / `event_type[12:11]`.
 6. **Update `csbgen/volcanic/cr.xml` & `drm/imagination` reset path**: Add `RGX_CR_SOFT_RESET` mask `0x7fffffe0_007bdeff` (bit `37` = `GARTEN_EN`), 6-step reset sequence, `S7_TOP` `ISP_CTL`/`ISP_XTP_PIPE_ENABLE`, and 4-word ZLS v2 (`ISP_ZLSCTL` + `ZLS_WORD0..2`).
+
+---
+
+## 9. Independent Black-Box Vulkan Verification Summary (`[V-PROBE]` / `[V-HW]`)
+
+Reproducible black-box Vulkan verification (`probes/vk_blackbox_verify.c`, `tools/freeusc/verify_blackbox_probes.py`, [`proof/kodiak-blackbox-verification/PROOF.md`](../../proof/kodiak-blackbox-verification/PROOF.md)) exercises every CSB subsystem on stock `PowerVR C-Series CXTP-48-1536 MC1` (`26.1@6967606`) without proprietary binary disassembly:
+
+| Subsystem | Live GPU Execution (`[V-HW]`) | Differential `VK_KHR_pipeline_binary` / Cache Observation (`[V-PROBE]`) |
+| --- | --- | --- |
+| **VDM / DCE (`[GAP-CSB-VDM]`)** | `hw_gfx_vdm_draw_indexed_indirect` (`PASS`, `0x36be6de0`): indexed draw, `primitiveRestartEnable`, `vkCmdDrawIndirect`, VS vertex attributes (`g13`) | `s03_topo_strip` (`8` cache word diffs), `s04_topo_line` (`binary[1][9:8]` + `9` cache word diffs) isolate `PRIMITIVE_TOPOLOGY` packing |
+| **PPP / TA (`[GAP-CSB-PPP]`)** | `hw_gfx_ppp_cull_winding` (`PASS`, `0x19353091`), `hw_gfx_ppp_varyings_deriv` (`PASS`, `0x8a8cad9b`), `hw_gfx_dce_scissor_viewport` (`PASS`, `0x46617435`) | `g01` vs `g03` (`ITR` `w0[16]`), `g02` flat vs linear, `s01`/`s02` (`PPP_CTRL` cull/winding packed outside shader stage binary), scissor clipping `[20..44]` |
+| **ISP / ZLS v2 & MSAA (`[GAP-CR-ISP-S7]`)** | `hw_gfx_isp_depth_stencil_zls` (`PASS`, `0xa69f4489`: D32S8 ZLS load/store + `gl_FragDepth` + discard ATST + two-sided stencil), `hw_gfx_msaa_4x_resolve` (`PASS`, `0x4610a445`) | `s05`/`s06`/`s07` (`8` cache word diffs for depth test/write/bias), `s10_msaa_4x` (`binary[1][8:8]` + `binary[4]` 4x MSAA emission) |
+| **PBE (`[GAP-CR-PBE-WORDS]`)** | `hw_gfx_pbe_formats_mrt_blend_subpass` (`PASS`, `0x0eaafd9c`: 2-RT MRT, `SRC_ALPHA`/`ONE_MINUS_SRC_ALPHA` blend, 2-subpass `PSB_RD`) | `s09_blend_alpha` (`binary[2][8:8]` + `12` cache diffs + `PSB_WR` 2-dw HW blend), `s11_fmt_rgba16f` (`binary[2][1:1]` + `PSB_WR w0[9]` + `12` cache diffs) |
+| **TEXSTATE (`[GAP-ISA-6]`)** | `hw_gfx_texstate_sample2d` (`PASS`, `0xdb152beb`: 4-mip RGBA8 2D texture + normal/`textureLod`/`bias` readback) | `g05` vs `g06` vs `g07` isolates FS `ISA_SMP` `lodm` bits `w1[25]` & `w0[23]` cleanly (`1`-dw diff) |
+| **CDM / PDS (`cdm.xml` / `pds.xml`)** | `10 / 10` compute tests (`hw_compute_*`, `PASS`: 128-wide subgroups, 3D workgroups direct + `vkCmdDispatchIndirect`, BDA u32/u64, 7 atomics, CS barrier, `DOT8`, `AF32`) | `56 / 56` `VK_KHR_pipeline_binary` compute streams decoded cleanest at `@+48` (`0` errors) |
+
+> **Observability boundary**: Public Vulkan `VK_KHR_pipeline_binary` exposes USC machine code plus small compiled pipeline metadata deltas (`binary[1..2]`), whereas kernel MMIO reset bitmasks (`SOFT_RESET`, `[V-GPL]`) and raw VDM/PPP/PBE/ZLS descriptor words transmitted inside PM/KMD queues are anchored by `[V-BIN]`/`[V-GPL]` and end-to-end verified on silicon by `[V-HW]`.

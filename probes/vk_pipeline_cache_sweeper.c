@@ -42,6 +42,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "vk_probe_common.h"
+
 #define MAX_PATH_LEN 1024
 #define MAX_PROBES 512
 #define MAX_PHYS_DEVICES 64
@@ -49,116 +51,14 @@
 #define MAX_DEVICE_EXTS 4096
 #define MAX_CAPTURE_OBJECTS 256
 
-/* A capture name is one directory component. Reject empty, dot, dot-dot, separators, and controls. */
-static bool component_is_confined(const char *name) {
-    if (name == NULL || name[0] == '\0' || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
-        return false;
-    }
-    for (const unsigned char *p = (const unsigned char *)name; *p != '\0'; ++p) {
-        if (*p == '/' || *p < 0x20 || *p == 0x7f) {
-            return false;
-        }
-    }
-    return true;
-}
-
-static bool format_confined_component(char *dst, size_t dst_len, const char *fmt, ...) {
-    if (dst == NULL || dst_len == 0 || fmt == NULL) {
-        return false;
-    }
-    va_list ap;
-    va_start(ap, fmt);
-    int written = vsnprintf(dst, dst_len, fmt, ap);
-    va_end(ap);
-    if (written < 0 || (size_t)written >= dst_len || !component_is_confined(dst)) {
-        dst[0] = '\0';
-        return false;
-    }
-    return true;
-}
-
-static void close_fd(int fd) {
-    if (fd >= 0) {
-        close(fd);
-    }
-}
-
-static void *calloc_bounded(size_t count, size_t elem, size_t max_count) {
-    if (count == 0 || elem == 0 || count > max_count || count > SIZE_MAX / elem) {
-        return NULL;
-    }
-    return calloc(count, elem);
-}
-
-static bool write_confined_at(int dirfd, const char *name, const void *data, size_t size) {
-    if (dirfd < 0 || !component_is_confined(name)) {
-        return false;
-    }
-    int fd = openat(dirfd, name, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
-    if (fd < 0) {
-        return false;
-    }
-    const uint8_t *bytes = (const uint8_t *)data;
-    size_t off = 0;
-    while (off < size) {
-        ssize_t n = write(fd, bytes + off, size - off);
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            close(fd);
-            return false;
-        }
-        if (n == 0) {
-            close(fd);
-            return false;
-        }
-        off += (size_t)n;
-    }
-    return close(fd) == 0;
-}
-
-static uint8_t *read_confined_at(int dirfd, const char *name, size_t *out_size) {
-    if (dirfd < 0 || !component_is_confined(name) || out_size == NULL) {
-        return NULL;
-    }
-    int fd = openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) {
-        return NULL;
-    }
-    struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || (st.st_size % 4) != 0) {
-        close(fd);
-        return NULL;
-    }
-    size_t sz = (size_t)st.st_size;
-    uint8_t *buf = (uint8_t *)malloc(sz);
-    if (buf == NULL) {
-        close(fd);
-        return NULL;
-    }
-    size_t off = 0;
-    while (off < sz) {
-        ssize_t n = read(fd, buf + off, sz - off);
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            free(buf);
-            close(fd);
-            return NULL;
-        }
-        if (n == 0) {
-            free(buf);
-            close(fd);
-            return NULL;
-        }
-        off += (size_t)n;
-    }
-    close(fd);
-    *out_size = sz;
-    return buf;
-}
+#define component_is_confined freepvr_component_is_confined
+#define format_confined_component freepvr_format_confined_component
+#define close_fd freepvr_close_fd
+#define calloc_bounded freepvr_calloc_bounded
+#define write_confined_at freepvr_write_confined_at
+#define read_confined_at freepvr_read_confined_at
+#define json_escape_fputs freepvr_json_escape_fputs
+#define bytes_to_hex freepvr_bytes_to_hex
 
 #ifdef FREEPVR_SWEEPER_SELFTEST
 
@@ -281,41 +181,12 @@ done:
 #else
 
 #include <vulkan/vulkan.h>
+#include "vk_khr_pipeline_binary_compat.h"
 
 typedef struct {
     char stem[256];
     char name[256];
 } ProbeFile;
-
-static void json_escape_fputs(FILE *fp, const char *s) {
-    fputc('"', fp);
-    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
-        if (*p == '"' || *p == '\\') {
-            fputc('\\', fp);
-            fputc((int)*p, fp);
-        } else if (*p == '\n') {
-            fputs("\\n", fp);
-        } else if (*p == '\r') {
-            fputs("\\r", fp);
-        } else if (*p == '\t') {
-            fputs("\\t", fp);
-        } else if (*p < 0x20) {
-            fprintf(fp, "\\u%04x", (unsigned)*p);
-        } else {
-            fputc((int)*p, fp);
-        }
-    }
-    fputc('"', fp);
-}
-
-static void bytes_to_hex(const uint8_t *src, size_t n, char *dst) {
-    static const char hex[] = "0123456789abcdef";
-    for (size_t i = 0; i < n; ++i) {
-        dst[i * 2] = hex[(src[i] >> 4) & 0xF];
-        dst[i * 2 + 1] = hex[src[i] & 0xF];
-    }
-    dst[n * 2] = '\0';
-}
 
 static bool device_has_extension(const VkExtensionProperties *exts, uint32_t count, const char *name) {
     for (uint32_t i = 0; i < count; ++i) {
@@ -528,10 +399,19 @@ int main(int argc, char **argv) {
     driver_props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
     driver_props.pNext = &subgroup_props;
 
+    void *props_pnext = &driver_props;
+#ifdef VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_PROPERTIES_KHR
+    VkPhysicalDevicePipelineBinaryPropertiesKHR pbin_props;
+    memset(&pbin_props, 0, sizeof(pbin_props));
+    pbin_props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_PROPERTIES_KHR;
+    pbin_props.pNext = props_pnext;
+    props_pnext = &pbin_props;
+#endif
+
     VkPhysicalDeviceProperties2 props2;
     memset(&props2, 0, sizeof(props2));
     props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-    props2.pNext = &driver_props;
+    props2.pNext = props_pnext;
     vkGetPhysicalDeviceProperties2(phys, &props2);
 
     const VkPhysicalDeviceProperties *props = &props2.properties;
@@ -616,6 +496,7 @@ int main(int argc, char **argv) {
     bool has_exec_props = false;
     bool has_pipe_binary = false;
     bool has_maint5 = false;
+    bool has_dot8_ext = false;
 
 #ifdef VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME
     has_exec_props = device_has_extension(exts, ext_count, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
@@ -626,6 +507,11 @@ int main(int argc, char **argv) {
 #ifdef VK_KHR_MAINTENANCE_5_EXTENSION_NAME
     has_maint5 = device_has_extension(exts, ext_count, VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
 #endif
+#ifdef VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME
+    has_dot8_ext = device_has_extension(exts, ext_count, VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME);
+#else
+    (void)has_dot8_ext;
+#endif
     free(exts);
 
     /* Query supported features (Vulkan 1.0 shaderInt64 + Vulkan 1.2 BDA + optional extensions) */
@@ -634,6 +520,16 @@ int main(int argc, char **argv) {
     avail_vk12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
 
     void *feat_chain = &avail_vk12;
+
+#ifdef VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME
+    VkPhysicalDeviceShaderIntegerDotProductFeatures avail_dot8;
+    memset(&avail_dot8, 0, sizeof(avail_dot8));
+    avail_dot8.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES;
+    if (has_dot8_ext || props->apiVersion >= VK_API_VERSION_1_3) {
+        avail_dot8.pNext = feat_chain;
+        feat_chain = &avail_dot8;
+    }
+#endif
 
 #ifdef VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME
     VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR avail_exec;
@@ -671,6 +567,22 @@ int main(int argc, char **argv) {
     enable_vk12.bufferDeviceAddress = avail_vk12.bufferDeviceAddress;
 
     void *dev_pnext = &enable_vk12;
+
+#ifdef VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME
+    VkPhysicalDeviceShaderIntegerDotProductFeatures enable_dot8;
+    memset(&enable_dot8, 0, sizeof(enable_dot8));
+    enable_dot8.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES;
+    if ((has_dot8_ext || props->apiVersion >= VK_API_VERSION_1_3) && avail_dot8.shaderIntegerDotProduct) {
+        enable_dot8.shaderIntegerDotProduct = VK_TRUE;
+        enable_dot8.pNext = dev_pnext;
+        dev_pnext = &enable_dot8;
+        if (has_dot8_ext && props->apiVersion < VK_API_VERSION_1_3) {
+            enabled_exts[enabled_ext_count++] = VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME;
+        }
+    } else {
+        has_dot8_ext = false;
+    }
+#endif
 
 #ifdef VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME
     VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR enable_exec;
@@ -867,7 +779,18 @@ int main(int argc, char **argv) {
     fprintf(mfp, "    \"subgroup_size\": %u,\n", subgroup_props.subgroupSize);
     fprintf(mfp, "    \"shader_int64\": %s,\n", enable_feats.shaderInt64 ? "true" : "false");
     fprintf(mfp, "    \"buffer_device_address\": %s,\n", enable_vk12.bufferDeviceAddress ? "true" : "false");
+#ifdef VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME
+    fprintf(mfp, "    \"shader_integer_dot_product\": %s,\n", enable_dot8.shaderIntegerDotProduct ? "true" : "false");
+#else
+    fprintf(mfp, "    \"shader_integer_dot_product\": false,\n");
+#endif
     fprintf(mfp, "    \"has_pipeline_binary\": %s,\n", has_pipe_binary ? "true" : "false");
+#ifdef VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_PROPERTIES_KHR
+    fprintf(mfp, "    \"pipeline_binary_compressed_data\": %s,\n",
+            (has_pipe_binary && pbin_props.pipelineBinaryCompressedData) ? "true" : "false");
+#else
+    fprintf(mfp, "    \"pipeline_binary_compressed_data\": false,\n");
+#endif
     fprintf(mfp, "    \"has_pipeline_executable_properties\": %s\n", has_exec_props ? "true" : "false");
     fprintf(mfp, "  },\n");
     fprintf(mfp, "  \"probes\": [\n");
@@ -944,7 +867,7 @@ int main(int argc, char **argv) {
         if (has_pipe_binary && has_maint5) {
             flags2_ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO_KHR;
             flags2_ci.flags = (VkPipelineCreateFlags2KHR)cp_ci.flags |
-                              VK_PIPELINE_CREATE_2_CAPTURE_DATA_BIT_KHR;
+                              FREEPVR_VK_PIPELINE_CREATE_2_CAPTURE_DATA_BIT_KHR;
             cp_ci.pNext = &flags2_ci;
         }
 #endif

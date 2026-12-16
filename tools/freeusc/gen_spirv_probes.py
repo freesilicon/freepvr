@@ -39,6 +39,7 @@ class ProbeSpec:
     requires_int64: bool
     requires_subgroup: bool
     glsl: str
+    requires_dot8: bool = False
 
 
 COMMON_HEADER = """#version 460
@@ -729,6 +730,267 @@ PROBES: List[ProbeSpec] = [
             + "}\n"
         ),
     ),
+    # --- Group 10: AF32 Transcendentals ---
+    ProbeSpec(
+        name="34_af32_rcp",
+        group="af32",
+        twin_base="08_fadd32",
+        delta_desc="FP32 reciprocal: 1.0 / a (isolates AF32.FRCP)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=_f32_binop("1.0 / a"),
+    ),
+    ProbeSpec(
+        name="35_af32_rsq",
+        group="af32",
+        twin_base="34_af32_rcp",
+        delta_desc="FP32 inverse square root: inversesqrt(a) (1-op twin of 34_af32_rcp)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=_f32_binop("inversesqrt(a)"),
+    ),
+    ProbeSpec(
+        name="36_af32_log2",
+        group="af32",
+        twin_base="34_af32_rcp",
+        delta_desc="FP32 base-2 log: log2(a) (1-op twin of 34_af32_rcp)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=_f32_binop("log2(a)"),
+    ),
+    ProbeSpec(
+        name="37_af32_exp2",
+        group="af32",
+        twin_base="36_af32_log2",
+        delta_desc="FP32 base-2 exp: exp2(a) (1-op twin of 36_af32_log2)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=_f32_binop("exp2(a)"),
+    ),
+    ProbeSpec(
+        name="38_af32_sin",
+        group="af32",
+        twin_base="34_af32_rcp",
+        delta_desc="FP32 sine: sin(a) (1-op twin of 34_af32_rcp)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=_f32_binop("sin(a)"),
+    ),
+    ProbeSpec(
+        name="39_af32_cos",
+        group="af32",
+        twin_base="38_af32_sin",
+        delta_desc="FP32 cosine: cos(a) (1-op twin of 38_af32_sin)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=_f32_binop("cos(a)"),
+    ),
+    # --- Group 11: FP Compare/Select & MOV Pack/Unpack ---
+    ProbeSpec(
+        name="40_fop_fcomp_sel",
+        group="fp_pack",
+        twin_base="08_fadd32",
+        delta_desc="FP32 compare + select: (a < b) ? c : a (isolates FOP.FCOMP + FMOVC)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=_f32_ternop("(a < b) ? c : a"),
+    ),
+    ProbeSpec(
+        name="41_mov_pck_unpck_f16",
+        group="fp_pack",
+        twin_base="08_fadd32",
+        delta_desc="Pack/unpack half2x16 + F16x2 add (isolates F16/F16x2 + MOV PCK/UNPCK)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=(
+            COMMON_HEADER
+            + SSBO_U32_DECL
+            + "void main() {\n"
+            + "    uint idx = gl_GlobalInvocationID.x;\n"
+            + "    vec2 h = unpackHalf2x16(buf.in_a[idx]) + unpackHalf2x16(buf.in_b[idx]);\n"
+            + "    buf.out_v[idx] = packHalf2x16(h);\n"
+            + "}\n"
+        ),
+    ),
+    ProbeSpec(
+        name="42_mov_pck_unpck_unorm8",
+        group="fp_pack",
+        twin_base="41_mov_pck_unpck_f16",
+        delta_desc="Pack/unpack unorm4x8 (1-format twin of 41_mov_pck_unpck_f16)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=(
+            COMMON_HEADER
+            + SSBO_U32_DECL
+            + "void main() {\n"
+            + "    uint idx = gl_GlobalInvocationID.x;\n"
+            + "    vec4 u = unpackUnorm4x8(buf.in_a[idx]) * 0.5;\n"
+            + "    buf.out_v[idx] = packUnorm4x8(u);\n"
+            + "}\n"
+        ),
+    ),
+    # --- Group 12: BIT Bitfield & Extended INT Compare/MinMax ---
+    ProbeSpec(
+        name="43_bit_ubfe",
+        group="bit_int_ext",
+        twin_base="16_shr_u32",
+        delta_desc="Unsigned bitfield extract: bitfieldExtract(u32, off, len) (isolates BIT.UBFE)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=_u32_ternop("bitfieldExtract(a, int(b & 15u), int((c & 7u) + 1u))"),
+    ),
+    ProbeSpec(
+        name="44_bit_ibfe",
+        group="bit_int_ext",
+        twin_base="43_bit_ubfe",
+        delta_desc="Signed bitfield extract: bitfieldExtract(i32, off, len) (1-op twin of 43_bit_ubfe)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=_u32_ternop("uint(bitfieldExtract(int(a), int(b & 15u), int((c & 7u) + 1u)))"),
+    ),
+    ProbeSpec(
+        name="45_bit_bfi",
+        group="bit_int_ext",
+        twin_base="43_bit_ubfe",
+        delta_desc="Bitfield insert: bitfieldInsert(a, b, off, 8) (isolates BIT.BFI)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=_u32_ternop("bitfieldInsert(a, b, int(c & 15u), 8)"),
+    ),
+    ProbeSpec(
+        name="46_int_umin_umax",
+        group="bit_int_ext",
+        twin_base="04_iadd32",
+        delta_desc="Unsigned min/max: min(a, b) ^ max(a, c) (isolates INT MINMAX)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=_u32_ternop("min(a, b) ^ max(a, c)"),
+    ),
+    ProbeSpec(
+        name="47_int_icmp_lt_s32",
+        group="bit_int_ext",
+        twin_base="18_cmp_eq_sel",
+        delta_desc="Signed integer compare-less + select: (int(a) < int(b)) ? c : a",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=_u32_ternop("(int(a) < int(b)) ? c : a"),
+    ),
+    # --- Group 13: Extended DMA Atomics & Memory Barriers ---
+    ProbeSpec(
+        name="48_atomic_and_or_xor",
+        group="atomics_sync_ext",
+        twin_base="22_atomic_add_ssbo",
+        delta_desc="SSBO atomicAnd / atomicOr / atomicXor",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=(
+            COMMON_HEADER
+            + SSBO_U32_DECL
+            + "void main() {\n"
+            + "    uint idx = gl_GlobalInvocationID.x;\n"
+            + "    uint v0 = atomicAnd(buf.out_v[0], buf.in_a[idx]);\n"
+            + "    uint v1 = atomicOr(buf.out_v[1], buf.in_b[idx]);\n"
+            + "    uint v2 = atomicXor(buf.out_v[2], buf.in_c[idx]);\n"
+            + "    buf.out_v[idx + 4u] = v0 ^ v1 ^ v2;\n"
+            + "}\n"
+        ),
+    ),
+    ProbeSpec(
+        name="49_atomic_xchg_cmpxchg",
+        group="atomics_sync_ext",
+        twin_base="48_atomic_and_or_xor",
+        delta_desc="SSBO atomicExchange / atomicCompSwap",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=(
+            COMMON_HEADER
+            + SSBO_U32_DECL
+            + "void main() {\n"
+            + "    uint idx = gl_GlobalInvocationID.x;\n"
+            + "    uint v0 = atomicExchange(buf.out_v[0], buf.in_a[idx]);\n"
+            + "    uint v1 = atomicCompSwap(buf.out_v[1], 0u, buf.in_b[idx]);\n"
+            + "    buf.out_v[idx + 4u] = v0 ^ v1;\n"
+            + "}\n"
+        ),
+    ),
+    ProbeSpec(
+        name="50_dma_membarrier",
+        group="atomics_sync_ext",
+        twin_base="21_barrier_shared",
+        delta_desc="SSBO memoryBarrierBuffer() between write and read-modify-write (isolates DMA MEMBARRIER/IDF)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=(
+            COMMON_HEADER
+            + SSBO_U32_DECL
+            + "void main() {\n"
+            + "    uint idx = gl_GlobalInvocationID.x;\n"
+            + "    buf.out_v[idx] = buf.in_a[idx] + 1u;\n"
+            + "    memoryBarrierBuffer();\n"
+            + "    buf.out_v[idx] = buf.out_v[idx] ^ buf.in_b[idx];\n"
+            + "}\n"
+        ),
+    ),
+    # --- Group 14: Special Registers (WGID X/Y/Z) & DOT8 ---
+    ProbeSpec(
+        name="51_sr_wgid_xyz",
+        group="sr_dot8",
+        twin_base="03a_mov_ssbo_1dw",
+        delta_desc="Workgroup ID X/Y/Z + gl_LocalInvocationIndex (isolates SR 0..2 & SR 14/56)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        glsl=(
+            COMMON_HEADER
+            + SSBO_U32_DECL
+            + "void main() {\n"
+            + "    uint wid = (gl_WorkGroupID.z << 2) | (gl_WorkGroupID.y << 1) | gl_WorkGroupID.x;\n"
+            + "    if (wid < 8u && gl_LocalInvocationID.x < 32u) {\n"
+            + "        uint out_idx = (wid << 5) | gl_LocalInvocationID.x;\n"
+            + "        buf.out_v[out_idx] = (gl_WorkGroupID.x << 20) | (gl_WorkGroupID.y << 12) |\n"
+            + "                             (gl_WorkGroupID.z << 8) | gl_LocalInvocationIndex;\n"
+            + "    }\n"
+            + "}\n"
+        ),
+    ),
+    ProbeSpec(
+        name="52_dot8_u8_pack",
+        group="sr_dot8",
+        twin_base="07_imad32",
+        delta_desc="Packed 4x8-bit unsigned integer dot product + saturate accumulate (isolates ISA_DOT8)",
+        requires_bda=False,
+        requires_int64=False,
+        requires_subgroup=False,
+        requires_dot8=True,
+        glsl=(
+            "#version 460\n"
+            "// SPDX-License-Identifier: Apache-2.0\n"
+            "#extension GL_EXT_integer_dot_product : require\n"
+            "layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;\n"
+            + SSBO_U32_DECL
+            + "void main() {\n"
+            + "    uint idx = gl_GlobalInvocationID.x;\n"
+            + "    buf.out_v[idx] = dotPacked4x8AccSatEXT(buf.in_a[idx], buf.in_b[idx], buf.in_c[idx]);\n"
+            + "}\n"
+        ),
+    ),
 ]
 
 
@@ -753,7 +1015,12 @@ def main() -> int:
     ap.add_argument("--target-env", default="vulkan1.2", help="Target Vulkan env for glslangValidator & spirv-val")
     ap.add_argument("--keep-disasm", action="store_true", help="Also emit .spvasm via spirv-dis")
     ap.add_argument("--emit-glsl-only", action="store_true", help="Write .comp sources without invoking glslangValidator/spirv-val")
-    ap.add_argument("--self-test", action="store_true", help="Verify all 37 probe specs and parity with probes/spirv/*.comp offline")
+    ap.add_argument(
+        "--write-repo-sources",
+        action="store_true",
+        help="Compile to a temp dir for SHA256/spirv-val, then write clean .comp + corpus_manifest.json (zero .spv) in probes/spirv/",
+    )
+    ap.add_argument("--self-test", action="store_true", help="Verify all 56 probe specs and parity with probes/spirv/*.comp offline")
     args = ap.parse_args()
 
     repo_probes_dir = Path(__file__).resolve().parents[2] / "probes" / "spirv"
@@ -761,7 +1028,7 @@ def main() -> int:
     if args.self_test:
         parity_dir = args.out_dir if args.out_dir is not None else (repo_probes_dir if repo_probes_dir.is_dir() else None)
         names = [p.name for p in PROBES]
-        assert len(names) == 37, f"Expected 37 probes, got {len(names)}"
+        assert len(names) == 56, f"Expected 56 probes, got {len(names)}"
         assert len(set(names)) == len(names), "Duplicate probe names"
         name_set = set(names)
         for p in PROBES:
@@ -777,6 +1044,21 @@ def main() -> int:
         print(f"[self-test] PASS: {len(PROBES)} paired-twin GLSL probes verified (128-wide, twin graph valid, {mode})")
         return 0
 
+    if args.write_repo_sources:
+        import tempfile
+
+        repo_probes_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="freepvr_spv_") as td:
+            tmp_dir = Path(td)
+            manifest = _compile_corpus(tmp_dir, args.target_env, keep_disasm=False)
+            for spec in PROBES:
+                (repo_probes_dir / f"{spec.name}.comp").write_text(spec.glsl, encoding="utf-8")
+            (repo_probes_dir / "corpus_manifest.json").write_text(
+                json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+            )
+        print(f"[ok] Updated {len(PROBES)} .comp sources & corpus_manifest.json in {repo_probes_dir}")
+        return 0
+
     out_dir: Path = (
         args.out_dir
         if args.out_dir is not None
@@ -790,6 +1072,14 @@ def main() -> int:
         print(f"[ok] Wrote {len(PROBES)} GLSL .comp probe sources in {out_dir}")
         return 0
 
+    manifest = _compile_corpus(out_dir, args.target_env, keep_disasm=args.keep_disasm)
+    manifest_path = out_dir / "corpus_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    print(f"[ok] Generated and validated {manifest['probe_count']}/{len(PROBES)} SPIR-V probes in {out_dir}")
+    return 0
+
+
+def _compile_corpus(out_dir: Path, target_env: str, *, keep_disasm: bool) -> dict:
     manifest_items = []
     for spec in PROBES:
         comp_path = out_dir / f"{spec.name}.comp"
@@ -802,7 +1092,7 @@ def main() -> int:
             "glslangValidator",
             "-V",
             "--target-env",
-            args.target_env,
+            target_env,
             "-o",
             str(spv_path),
             str(comp_path),
@@ -812,11 +1102,11 @@ def main() -> int:
         run_cmd([
             "spirv-val",
             "--target-env",
-            args.target_env,
+            target_env,
             str(spv_path),
         ])
 
-        if args.keep_disasm:
+        if keep_disasm:
             spvasm_path = out_dir / f"{spec.name}.spvasm"
             dis = run_cmd(["spirv-dis", str(spv_path)])
             spvasm_path.write_text(dis)
@@ -831,18 +1121,19 @@ def main() -> int:
                 "requires_bda": spec.requires_bda,
                 "requires_int64": spec.requires_int64,
                 "requires_subgroup": spec.requires_subgroup,
+                "requires_dot8": spec.requires_dot8,
                 "comp_file": comp_path.name,
                 "spv_file": spv_path.name,
                 "spv_size_bytes": len(spv_bytes),
                 "spv_sha256": hashlib.sha256(spv_bytes).hexdigest(),
-                "spirv_val_target_env": args.target_env,
+                "spirv_val_target_env": target_env,
                 "spirv_val_status": "PASS",
             }
         )
 
-    manifest = {
+    return {
         "schema_version": 1,
-        "target_env": args.target_env,
+        "target_env": target_env,
         "workgroup_size": [128, 1, 1],
         "pipeline_layout": {
             "descriptor_set_0_binding_0": "VK_DESCRIPTOR_TYPE_STORAGE_BUFFER",
@@ -851,10 +1142,6 @@ def main() -> int:
         "probe_count": len(manifest_items),
         "probes": manifest_items,
     }
-    manifest_path = out_dir / "corpus_manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
-    print(f"[ok] Generated and validated {len(manifest_items)}/{len(PROBES)} SPIR-V probes in {out_dir}")
-    return 0
 
 
 if __name__ == "__main__":

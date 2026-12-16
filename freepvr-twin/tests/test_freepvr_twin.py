@@ -315,8 +315,8 @@ class TestFreeCSValidate(unittest.TestCase):
 class TestFreeUSCSim(unittest.TestCase):
     def test_17_family_prefix_tree_and_invalid_codes(self) -> None:
         invalid_codes = {
-            0x04, 0x14, 0x22, 0x24, 0x28, 0x2E, 0x32, 0x34, 0x44, 0x54,
-            0x62, 0x64, 0x68, 0x6E, 0x72, 0x74, 0x7A, 0x7C, 0x7E,
+            0x04, 0x14, 0x22, 0x24, 0x2E, 0x32, 0x34, 0x44, 0x54,
+            0x62, 0x64, 0x6E, 0x72, 0x74, 0x7A, 0x7C, 0x7E,
         }
         valid_count = 0
         for code in range(128):
@@ -326,7 +326,9 @@ class TestFreeUSCSim(unittest.TestCase):
             else:
                 self.assertNotEqual(fam, "INVALID", f"code 0x{code:02x}")
                 valid_count += 1
-        self.assertEqual(valid_count, 109)
+        self.assertEqual(classify_w0(0x28), "AP")
+        self.assertEqual(classify_w0(0x68), "AP")
+        self.assertEqual(valid_count, 111)
 
     def test_shipping_dxt_48_1536_vectors_decode_cleanly(self) -> None:
         vectors = [
