@@ -51,16 +51,17 @@ Modern Pixel Tensor SoCs pair Google's custom CPU/TPU blocks with **Imagination 
 - **Completely new shader machine code (`FreeUSC`)**: Replaces Rogue's byte-aligned 3-phase instruction groups with variable-length 1–4 x 32-bit little-endian words framed by bit 31 (`EOI`), 17 opcode families, 16 canonical register banks, re-indexed special registers/constants, inline data fences, and **128-wide SIMD subgroups**.
 - **Completely new geometry command stream & state descriptors (`FreeCS`)**: Replaces Rogue's 32-bit `VDMCTRL` stream with a two-level **64-bit QWORD Draw Call Engine (DCE)**, an indirect 16-byte Pixel Shader Descriptor Table, 32K (15-bit) texture/surface coordinates, raw byte-addressed 48-bit virtual addresses in `PBESTATE`/`TEXSTATE`, multi-word ZLS v2, and a new 6-step `RGX_CR_SOFT_RESET` sequence.
 
-FreePVR packages these specifications, offline validators, and the 37-shader differential SPIR-V probe bench into one standalone, zero-blob repository:
+FreePVR packages these specifications, offline validators, and the 56-compute + 14-graphics black-box Vulkan verification suite into one standalone, zero-blob repository:
 
 | Component | Path | Scope | Consumer |
 | --- | --- | --- | --- |
-| **`FreeUSC` Specs** | [`spec/freeusc/`](spec/freeusc/VOLCANIC-USC-ISA-MAP.md) | 17-family Volcanic USC word framing, 16 canonical banks, `SR 0..60`, `SC 0..127`, `CTRL`/`COND`, full ALU/Bitwise/DMA/SMP/ITR/EMI/PSB opcodes, 40/64-bit BDA, 128-wide subgroups, active BRNs | `freesilicon/mesa` & upstream `src/imagination/pco/` |
+| **`Clean-Room Provenance`** | [`CLEANROOM.md`](CLEANROOM.md) | Protocol/fact separation, zero-GPL-copy boundary, and 3-command black-box Pixel 10/11 reproducer | Upstream Mesa & Linux acceptance |
+| **`FreeUSC` Specs** | [`spec/freeusc/`](spec/freeusc/VOLCANIC-USC-ISA-MAP.md) | 17-family (`+ AP`) Volcanic USC word framing, 16 canonical banks, `SR 0..60`, `SC 0..127`, `CTRL`/`COND`, full ALU/Bitwise/DMA/SMP/ITR/EMI/PSB opcodes, 40/64-bit BDA, 128-wide subgroups, active BRNs | `freesilicon/mesa` & upstream `src/imagination/pco/` |
 | **`FreeCS` Specs** | [`spec/freecs/`](spec/freecs/VDM-PPP-CLEANROOM-SPEC.md) | 64-bit QWORD DCE (`vdm`), Volcanic `PPP_STATE` + 16B Pixel Shader Table, `RGX_CR_SOFT_RESET`, `S7_TOP` ISP/ZLS v2, `PBESTATE`, `TEXSTATE`, `CDM`/`PDS` deltas | `freesilicon/mesa` `csbgen/volcanic/`, `pvr/`, Linux `drm/imagination` |
 | **Offline Validators (`freepvr-twin`)** | [`freepvr-twin/`](freepvr-twin/) | Volcanic CSB/FW-ABI validator, MMUv4 & CDM stack-state checks, 128-lane USC simulator, `DXT`/`CXTP` architecture profiles, static scoreboard audit & OPP/precision analyzer | Offline compiler & driver CI |
-| **`FreeUSC` Tools** | [`tools/freeusc/`](tools/freeusc/volcanic_bitdiff.py) | Offline Volcanic USC instruction framer, Vulkan pipeline-cache / `VK_KHR_pipeline_binary` bit-diff & opcode clusterer, `rgx.sh` container parser, 37-probe SPIR-V generator | Offline host verification & compiler bring-up |
+| **`FreeUSC` Tools** | [`tools/freeusc/`](tools/freeusc/volcanic_bitdiff.py) | Offline Volcanic USC instruction framer, Vulkan pipeline-cache / `VK_KHR_pipeline_binary` extractor (`verify_blackbox_probes.py`) & bit-differ, `rgx.sh` parser, compute & graphics SPIR-V generators | Offline host verification & compiler bring-up |
 | **`FreeCS` Tools** | [`tools/freecs/`](tools/freecs/freecs_packet_validator.py) | Offline packer/decoder and proof-vector validator for DCE, `TA_STATE_HEADER`, `PBESTATE`, `TEXSTATE`, and `RGX_CR_SOFT_RESET` | `csbgen` XML cross-check |
-| **Differential Probes** | [`probes/`](probes/CAPTURE-MANIFEST.md) | 37 clean-room GLSL 4.60 1-op paired-twin compute shaders (`local_size_x = 128`), standalone C11 Vulkan capture sweeper, on-device capture manifest | Pixel 10 (`DXT`) vs. Pixel 11 (`CXTP`) silicon validation |
+| **Black-Box Probes & Proof** | [`probes/`](probes/CAPTURE-MANIFEST.md), [`proof/`](proof/kodiak-blackbox-verification/PROOF.md) | 56 compute + 14 graphics GLSL 4.60 twin pairs + 12 state twins, standalone C11 Vulkan capture sweeper & 18-suite live GPU verifier (`vk_blackbox_verify.c`), sanitized `CXTP-48-1536 MC1` proof report | Pixel 10 (`DXT`) / Pixel 11 (`CXTP`) independent silicon proof |
 
 ---
 
@@ -79,6 +80,8 @@ python3 -m unittest discover -s tests -v
 python3 tools/freeusc/volcanic_bitdiff.py --self-test
 python3 tools/freeusc/rgx_sh_parser.py --self-test
 python3 tools/freeusc/gen_spirv_probes.py --self-test
+python3 tools/freeusc/gen_graphics_probes.py --self-test
+python3 tools/freeusc/verify_blackbox_probes.py --self-test
 python3 tools/freecs/freecs_packet_validator.py --self-test
 ```
 
@@ -92,29 +95,33 @@ pip install freepvr
 
 Exposed CLI commands: `freecs-validate`, `freeusc-sim`, `volcanic-bitdiff`, `rgx-sh-parser`, `gen-spirv-probes`, and `freecs-validator`.
 
-### Optional: Compile SPIR-V Probes & On-Device Sweeper
+### Optional: Compile SPIR-V Probes & Vulkan Verification Binaries
 
-Binary `.spv` files are intentionally **not committed** to this repository; only the 37 human-readable GLSL `.comp` sources are tracked under [`probes/spirv/`](probes/spirv/). To regenerate and validate all 37 SPIR-V 1.5 (`vulkan1.2`) binaries locally (requires `glslangValidator` and `spirv-val`):
+Binary `.spv` files are intentionally **not committed** to this repository; only human-readable GLSL sources (`56` compute `.comp` under [`probes/spirv/`](probes/spirv/) and `14` graphics `.vert`/`.frag` pairs under [`probes/graphics/`](probes/graphics/)) are tracked. To regenerate and validate both SPIR-V 1.5 (`vulkan1.2`) corpora locally (requires `glslangValidator` and `spirv-val`):
 
 ```bash
 python3 tools/freeusc/gen_spirv_probes.py --out-dir local-captures/spv --keep-disasm
+python3 tools/freeusc/gen_graphics_probes.py --out-dir local-captures/spv_graphics --keep-disasm
 ```
 
-To build the standalone C11 Vulkan capture sweeper (requires Vulkan headers and `libvulkan`):
+To build the standalone C11 Vulkan capture sweeper and live black-box graphics/compute verifier (requires Vulkan headers, `libvulkan`, and `libm`):
 
 ```bash
 gcc -std=c11 -O2 -Wall -Wextra -Werror \
   -o local-captures/vk_pipeline_cache_sweeper \
   probes/vk_pipeline_cache_sweeper.c -lvulkan
+gcc -std=c11 -O2 -Wall -Wextra -Werror \
+  -o local-captures/vk_blackbox_verify \
+  probes/vk_blackbox_verify.c -lvulkan -lm
 ```
 
-See [`probes/CAPTURE-MANIFEST.md`](probes/CAPTURE-MANIFEST.md) for the Android NDK cross-compile and 1-command on-device capture workflow.
+See [`CLEANROOM.md`](CLEANROOM.md) and [`probes/CAPTURE-MANIFEST.md`](probes/CAPTURE-MANIFEST.md) for the Android NDK cross-compile and on-device black-box reproduction workflow (`56/56` compute + `14/14` graphics + `18/18` live GPU suites verified on `CXTP-48-1536 MC1` in [`proof/kodiak-blackbox-verification/PROOF.md`](proof/kodiak-blackbox-verification/PROOF.md)).
 
 ---
 
 ## Mesa & Linux `drm/imagination` Handoff Highlights
 
-All 13 hardware interface gaps needed for Volcanic Phase 4 bring-up are closed in the clean-room specifications with explicit provenance tags (`[V-GPL]`, `[V-BIN]`, `[V-ROUNDTRIP]`, `[OPEN]`):
+All 13 hardware interface gaps needed for Volcanic Phase 4 bring-up are closed in the clean-room specifications with explicit provenance tags (`[V-GPL]`, `[V-BIN]`, `[V-ROUNDTRIP]`, `[V-PROBE]`, `[V-HW]`, `[OPEN]`):
 
 1. **Critical `csbgen/volcanic/` Silicon Fixes Identified**:
    - `pbestate.xml`: `STATE_WORD0` is a raw byte address (`shift="0"`, NOT `shift="2"`); full `STATE_WORD0..2` + 64-bit `REG_WORD0..2` specified in [`VDM-PPP-CLEANROOM-SPEC.md`](spec/freecs/VDM-PPP-CLEANROOM-SPEC.md).
@@ -132,6 +139,7 @@ All 13 hardware interface gaps needed for Volcanic Phase 4 bring-up are closed i
 
 ```text
 .
+├── CLEANROOM.md                             # Clean-room provenance, GPL boundary & black-box reproducer
 ├── CONTRIBUTING.md                          # Clean-room rules & contributor workflow
 ├── LICENSE                                  # Apache-2.0
 ├── README.md
@@ -142,9 +150,15 @@ All 13 hardware interface gaps needed for Volcanic Phase 4 bring-up are closed i
 │   └── NON_ROOT_INSTALL.md                  # Unrooted Android install & 1-minute rollback guide
 ├── freepvr-twin/                            # Offline Volcanic CSB/FW-ABI, MMUv4, 128-lane USC & DXT/CXTP validators
 ├── probes/
-│   ├── CAPTURE-MANIFEST.md                  # On-device VK_KHR_pipeline_binary capture runbook
-│   ├── vk_pipeline_cache_sweeper.c          # Standalone C11 Vulkan 1.2 probe sweeper
-│   └── spirv/                               # 37 clean-room GLSL 4.60 .comp sources + manifest (zero .spv blobs)
+│   ├── CAPTURE-MANIFEST.md                  # On-device VK_KHR_pipeline_binary & live GPU proof runbook
+│   ├── vk_blackbox_verify.c                 # C11 graphics pipeline capturer + 18-suite live GPU verifier
+│   ├── vk_khr_pipeline_binary_compat.h      # Khronos Vulkan 1.4 VK_KHR_pipeline_binary compat defs
+│   ├── vk_pipeline_cache_sweeper.c          # Standalone C11 Vulkan compute probe sweeper
+│   ├── vk_probe_common.h                    # Shared confined file I/O & JSON helpers
+│   ├── graphics/                            # 14 clean-room GLSL 4.60 .vert/.frag pairs + 12 state twins manifest
+│   └── spirv/                               # 56 clean-room GLSL 4.60 .comp sources + manifest (zero .spv blobs)
+├── proof/
+│   └── kodiak-blackbox-verification/        # Sanitized Pixel 11 CXTP-48-1536 black-box PROOF.md & summary JSON
 ├── scripts/
 │   └── clean-room-audit.sh                  # Enforces zero blobs, zero vendor code, zero PII/paths
 ├── spec/
@@ -159,8 +173,10 @@ All 13 hardware interface gaps needed for Volcanic Phase 4 bring-up are closed i
     ├── freecs/
     │   └── freecs_packet_validator.py       # FreeCS packet/CR bitfield packer & proof-vector validator
     └── freeusc/
-        ├── gen_spirv_probes.py              # 37-probe 1-op paired-twin GLSL/SPIR-V generator
+        ├── gen_graphics_probes.py           # 14 graphics pairs + 12 state twins GLSL/SPIR-V generator
+        ├── gen_spirv_probes.py              # 56-probe 1-op paired-twin GLSL/SPIR-V generator
         ├── rgx_sh_parser.py                 # rgx.sh container parser & chunk extractor
+        ├── verify_blackbox_probes.py        # Offline VK_KHR_pipeline_binary USC extractor & PROOF.md builder
         └── volcanic_bitdiff.py              # Pipeline-cache parser, USC framer & paired-twin bit-differ
 ```
 

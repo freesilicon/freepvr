@@ -1,0 +1,16 @@
+#version 460
+// SPDX-License-Identifier: Apache-2.0
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+layout(std430, set = 0, binding = 0) buffer ProbeBuf {
+    uint in_a[256];
+    uint in_b[256];
+    uint in_c[256];
+    uint out_v[256];
+} buf;
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    uint v0 = atomicAnd(buf.out_v[0], buf.in_a[idx]);
+    uint v1 = atomicOr(buf.out_v[1], buf.in_b[idx]);
+    uint v2 = atomicXor(buf.out_v[2], buf.in_c[idx]);
+    buf.out_v[idx + 4u] = v0 ^ v1 ^ v2;
+}

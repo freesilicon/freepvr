@@ -492,6 +492,8 @@ def classify_volcanic_word0(w0: int) -> Tuple[str, int]:
         return ("PSB_WR", 3)
     if p6 == 0x2C:
         return ("PSB_RD", 2)
+    if p6 == 0x28:
+        return ("AP", 2)
     if p6 == 0x38:
         return ("BIT_NO_P0_LUT", 4)
     if p6 == 0x3A:

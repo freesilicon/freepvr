@@ -276,6 +276,7 @@ FAMILY_SPEC: Dict[str, Tuple[int, Tuple[int, int, int, int]]] = {
     "CTRL":      (4, (0, 0, 0, 0)),
     "COND":      (4, (0, 0x00000020, 0, 0)),
     "TAP":       (2, (0, 0x00040024, 0, 0)),
+    "AP":        (2, (0, 0x00000084, 0, 0)),
 }
 
 
@@ -309,6 +310,7 @@ def classify_w0(w0: int) -> str:
         0x08: "CTRL_BP",
         0x1C: "CTRL",
         0x1E: "COND",
+        0x28: "AP",
     }.get(p6, "INVALID")
 
 
@@ -644,6 +646,92 @@ MOV_ELEMSZ_BITS = ((2, 2), (2, 6))
 MOV_MODE_BITS = ((0, 12), (1, 10))
 MOV_TSTOP_BITS = ((2, 13), (2, 14), (3, 1), (3, 2))
 
+EMI_SRC0_RANGES: SlotRanges = (
+    (Bank.SH, 0x000, 511),
+    (Bank.IMM, 0x200, 255),
+    (Bank.SLOT, 0x300, 15),
+    (Bank.TEMP, 0x400, 255),
+    (Bank.NONE, 0x500, 0),
+    (Bank.VI, 0x600, 127),
+)
+EMI_SRC1_RANGES: SlotRanges = (
+    (Bank.SH, 0x000, 511),
+    (Bank.TEMP, 0x200, 255),
+    (Bank.VI, 0x300, 127),
+    (Bank.SLOT, 0x380, 15),
+    (Bank.NONE, 0x3C0, 0),
+)
+EMI_SRC0_BITS = ((0, 7), (0, 8), (0, 9), (0, 19), (0, 28), (1, 7), (1, 9), (1, 11), (1, 0), (1, 1), (1, 2))
+EMI_SRC1_BITS = ((0, 12), (0, 13), (0, 15), (0, 26), (0, 29), (1, 4), (0, 30), (0, 27), (0, 14), (0, 18))
+EMI_DST_BITS = ((1, 15), (1, 16), (1, 14), (1, 17), (1, 18), (1, 19), (1, 20), (1, 12), (1, 13))
+EMI_OP_BITS = ((0, 22), (0, 24), (0, 25), (1, 3), (1, 5))
+EMI_CC_BITS = ((1, 6), (1, 10))
+EMI_SF_BITS = ((0, 10), (1, 21))
+EMI_FSET_BITS = ((0, 21), (0, 20), (0, 23))
+EMI_FWAIT_BITS = ((0, 16), (0, 17))
+EMI_OP_TO_RAW = (
+    0x00, 0x10, 0x02, 0x12, 0x08, 0x18, 0x0A, 0x1A, 0x01, 0x11, 0x03, 0x13,
+    0x09, 0x19, 0x0B, 0x1B, 0x04, 0x14, 0x06, 0x16, 0x0C,
+)
+EMI_RAW_TO_OP = {raw: i for i, raw in enumerate(EMI_OP_TO_RAW)}
+
+ITR_CF_RANGES: SlotRanges = ((Bank.CF, 0x00, 131), (Bank.NONE, 0xC0, 0))
+ITR_SH_RANGES: SlotRanges = ((Bank.SH, 0x000, 511), (Bank.NONE, 0x200, 0))
+ITR_CC_BITS = ((0, 27), (0, 29))
+ITR_SF_BITS = ((0, 12), (0, 15))
+ITR_FSET_BITS = ((0, 9), (0, 30), (1, 3))
+ITR_FWAIT_BITS = ((0, 19), (0, 28))
+ITR_PERSP_BITS = ((0, 8), (0, 16))
+ITR_MODE_BITS = ((1, 1), (1, 8))
+ITR_CNT_BITS = ((0, 6), (0, 10), (0, 11), (0, 23))
+ITR_CSRC_BITS = ((0, 20), (0, 18), (0, 21), (0, 24), (0, 26), (1, 2), (1, 6), (2, 18))
+ITR_CIDX_BITS = ((2, 14), (2, 15), (2, 16), (2, 17), (1, 7))
+ITR_WCF_BITS = ((1, 10), (1, 11), (1, 12), (1, 30), (2, 0), (2, 1), (2, 2), (2, 3))
+ITR_WIDX_BITS = ((1, 25), (1, 26), (1, 27), (1, 28), (1, 29))
+ITR_DST_BITS = ((0, 14), (0, 13), (0, 17), (0, 25), (1, 0), (1, 5), (1, 9), (1, 13), (1, 14))
+
+SMP_SH_RANGES: SlotRanges = ((Bank.SH, 0x000, 511), (Bank.NONE, 0x200, 0))
+SMP_LOD_RANGES: SlotRanges = ((Bank.SH, 0x000, 511), (Bank.SLOT, 0x200, 15), (Bank.NONE, 0x300, 0))
+SMP_CC_BITS = ((1, 28), (2, 8))
+SMP_SF_BITS = ((0, 28),)
+SMP_FSET_BITS = ((1, 5), (1, 15), (1, 21))
+SMP_FWAIT_BITS = ((0, 12), (0, 21))
+SMP_DMN_BITS = ((1, 22), (1, 23))
+SMP_LODM_BITS = ((1, 25), (0, 23))
+SMP_CHAN_BITS = ((0, 13), (0, 29))
+SMP_IMG_BITS = ((0, 20), (0, 11), (0, 7), (0, 9), (0, 27), (1, 7), (1, 18), (2, 0), (2, 5))
+SMP_SMP_BITS = ((0, 19), (0, 14), (0, 8), (0, 10), (0, 30), (1, 9), (1, 19), (2, 2), (2, 6))
+SMP_COORD_BITS = ((1, 2), (0, 16), (0, 18), (1, 1), (1, 16), (1, 29), (2, 11), (2, 29))
+SMP_DST_BITS = ((1, 0), (0, 22), (0, 26), (1, 4), (1, 17), (1, 26), (2, 10), (2, 22))
+SMP_LOD_BITS = ((1, 10), (1, 8), (1, 11), (1, 6), (1, 12), (1, 13), (1, 20), (2, 3), (0, 24), (0, 25))
+
+PSBWR_SRC0_BITS = ((0, 24), (0, 15), (0, 25), (1, 3), (1, 17), (1, 30), (2, 0), (2, 1), (2, 2), (2, 3))
+PSBWR_SRC1_BITS = ((2, 4), (2, 5), (1, 22), (2, 6), (2, 7), (2, 8), (2, 9), (2, 10), (1, 4), (1, 5))
+PSBWR_POUT_BITS = ((0, 19), (0, 18), (1, 12), (1, 25), (1, 26))
+PSBWR_CC_BITS = ((0, 8), (1, 23))
+PSBWR_SF_BITS = ((0, 7), (1, 28))
+PSBWR_FSET_BITS = ((0, 12), (0, 11), (0, 22))
+PSBWR_FWAIT_BITS = ((0, 10), (0, 16))
+PSBWR_MODE_BITS = ((0, 14), (1, 24))
+PSBWR_FMT0_BITS = ((2, 11), (2, 12))
+PSBWR_FMT1_BITS = ((0, 9), (1, 27))
+PSBWR_WMASK_BITS = ((0, 17), (1, 16))
+
+PSBRD_DST_RANGES: SlotRanges = ((Bank.TEMP, 0x000, 255), (Bank.VI, 0x100, 127))
+PSBRD_DST_BITS = ((0, 12), (0, 8), (0, 13), (0, 17), (0, 23), (0, 24), (0, 25), (0, 26), (0, 27))
+PSBRD_POUT_BITS = ((0, 15), (0, 14), (0, 20), (0, 28), (0, 29))
+PSBRD_SF_BITS = ((0, 7), (0, 30))
+PSBRD_FSET_BITS = ((0, 11), (0, 9), (0, 18))
+PSBRD_FWAIT_BITS = ((0, 16), (0, 19))
+
+AP_CC_BITS = ((1, 7), (0, 30))
+AP_SF_BITS = ((0, 16), (0, 13), (1, 24))
+AP_FSET_BITS = ((0, 20), (0, 19), (1, 6))
+AP_FWAIT_BITS = ((0, 9), (0, 26))
+AP_LM_BITS = ((1, 3), (1, 4), (0, 25), (1, 8), (0, 15), (1, 13), (1, 12), (1, 15), (1, 16), (1, 17))
+AP_BM_BITS = ((1, 18), (0, 11))
+AP_OP_BITS = ((0, 14), (0, 27), (0, 29))
+
 
 @dataclass
 class DecodedInst:
@@ -693,6 +781,11 @@ class DecodedInst:
                 f"{fam} lut=0x{f['lut']:08x} sh_c={f['sh_c']} d0={f['dst0']} "
                 f"s0={f['src0']} s1={f['src1']} s2={f['src2']} cc={CC(f['cc']).name}"
             )
+        if fam == "DOT8":
+            return (
+                f"DOT8 sm={f['sign_mode']} d0={f['dst0']} d1={f['dst1']} "
+                f"s0={f['src0']} s1={f['src1']} s2={f['src2']} cc={CC(f['cc']).name}"
+            )
         if fam == "MOV":
             return f"MOV d={f['dst']} s={f['src']} fmt={f['conv_fmt']} bst={f['bst_len']} cc={CC(f['cc']).name}"
         if fam == "DMA":
@@ -702,6 +795,18 @@ class DecodedInst:
                 f"DMA.{opn}{extra} data={f['data']} base={f['addr_base']} off={f['addr_off']} "
                 f"dst={f['dst']} bytes={f['burst_bytes']} fset={f['fence_set']}"
             )
+        if fam == "EMI":
+            return f"EMI op={f['op']} s0={f['src0']} s1={f['src1']} d={f['dst']} cc={CC(f['cc']).name}"
+        if fam == "ITR":
+            return f"ITR mode={f['itr_mode']} cnt={f['count']} cf={f['coeff_src']} d={f['dst']} cc={CC(f['cc']).name}"
+        if fam == "SMP":
+            return f"SMP dmn={f['dmn']} lodm={f['lodm']} d={f['dst']} img={f['img_base']} smp={f['smp_base']} coord={f['coord']}"
+        if fam == "PSB_WR":
+            return f"PSB_WR pout={f['pout']} mode={f['wr_mode']} s0={f['src0']} s1={f['src1']} cc={CC(f['cc']).name}"
+        if fam == "PSB_RD":
+            return f"PSB_RD pout={f['pout']} d={f['dst']} cc={CC(f['cc']).name}"
+        if fam == "AP":
+            return f"AP op={f['op']} lm={f['lm_off']} bm={f['barrier_mode']} cc={CC(f['cc']).name}"
         return f"{fam} ({self.length}w)"
 
 
@@ -1063,7 +1168,147 @@ def _decode_family(fam: str, w: List[int], pc: int, length: int) -> Dict[str, ob
             "src2": s2,
         }
 
-    # Remaining graphics-only families (EMI/ITR/PSB_WR/PSB_RD/SMP/TAP/RLOAD/RSTORE): framed cleanly
+    if fam == "EMI":
+        raw_op = _vget(w, EMI_OP_BITS)
+        if raw_op not in EMI_RAW_TO_OP:
+            raise ValueError(f"invalid EMI raw_op=0x{raw_op:02x}")
+        src0 = _slot_decode(EMI_SRC0_RANGES, _vget(w, EMI_SRC0_BITS))
+        src1 = _slot_decode(EMI_SRC1_RANGES, _vget(w, EMI_SRC1_BITS))
+        dst = _slot_decode(DMA_ADDROFF_RANGES, _vget(w, EMI_DST_BITS))
+        if None in (src0, src1, dst):
+            raise ValueError("invalid EMI operand slot encoding")
+        return {
+            "op": EMI_RAW_TO_OP[raw_op],
+            "cc": _vget(w, EMI_CC_BITS),
+            "sf": SF_STD_DEC[_vget(w, EMI_SF_BITS)],
+            "fence_set": _vget(w, EMI_FSET_BITS),
+            "fence_wait": _vget(w, EMI_FWAIT_BITS),
+            "isp_flag": (w[1] >> 8) & 0x1,
+            "stream_id": (w[1] >> 22) & 0x3,
+            "src0": src0,
+            "src1": src1,
+            "dst": dst,
+        }
+
+    if fam == "ITR":
+        cnt_raw = _vget(w, ITR_CNT_BITS)
+        cnt_val = (cnt_raw & ~3) | ((cnt_raw & 1) << 1) | ((cnt_raw >> 1) & 1)
+        count = 16 if cnt_val == 0 else cnt_val
+        itr_mode = int(CC_SWAPPED_DEC[_vget(w, ITR_MODE_BITS)])
+        if itr_mode > 2:
+            raise ValueError(f"invalid ITR mode={itr_mode}")
+        coeff_src = _slot_decode(ITR_CF_RANGES, _vget(w, ITR_CSRC_BITS))
+        coeff_idx = _slot_decode(DMA_IDX_RANGES, _vget(w, ITR_CIDX_BITS))
+        w_coeff = _slot_decode(ITR_CF_RANGES, _vget(w, ITR_WCF_BITS))
+        w_idx = _slot_decode(DMA_IDX_RANGES, _vget(w, ITR_WIDX_BITS))
+        dst = _slot_decode(DMA_ADDROFF_RANGES, _vget(w, ITR_DST_BITS))
+        sample_mask = _slot_decode(ITR_SH_RANGES, (w[2] >> 4) & 0x3FF)
+        fsc = _slot_decode(ITR_SH_RANGES, (w[1] >> 15) & 0x3FF)
+        if None in (coeff_src, coeff_idx, w_coeff, w_idx, dst, sample_mask, fsc):
+            raise ValueError("invalid ITR operand slot encoding")
+        return {
+            "cc": int(CC_SWAPPED_DEC[_vget(w, ITR_CC_BITS)]),
+            "sf": SF_STD_DEC[_vget(w, ITR_SF_BITS)],
+            "fence_set": _vget(w, ITR_FSET_BITS),
+            "fence_wait": _vget(w, ITR_FWAIT_BITS),
+            "persp_mode": int(CC_SWAPPED_DEC[_vget(w, ITR_PERSP_BITS)]),
+            "sat": bool((w[0] >> 7) & 1),
+            "itr_mode": itr_mode,
+            "count": count,
+            "coeff_src": coeff_src,
+            "coeff_idx": coeff_idx,
+            "w_coeff": w_coeff,
+            "w_idx": w_idx,
+            "dst": dst,
+            "sample_mask": sample_mask,
+            "fsc": fsc,
+        }
+
+    if fam == "SMP":
+        img_raw = _vget(w, SMP_IMG_BITS) | (((w[2] >> 17) & 1) << 9)
+        smp_raw = _vget(w, SMP_SMP_BITS) | (((w[2] >> 21) & 1) << 9)
+        smp_img_ranges: SlotRanges = (
+            (Bank.SH, 0x000, 511),
+            (Bank.TEMP, 0x200, 255),
+            (Bank.VI, 0x300, 127),
+            (Bank.SLOT, 0x380, 15),
+            (Bank.NONE, 0x3C0, 0),
+        )
+        img_base = _slot_decode(smp_img_ranges, img_raw)
+        smp_base = _slot_decode(smp_img_ranges, smp_raw)
+        lod = _slot_decode(SMP_LOD_RANGES, _vget(w, SMP_LOD_BITS))
+        if None in (img_base, smp_base, lod):
+            raise ValueError("invalid SMP operand slot encoding")
+        coord_idx = _vget(w, SMP_COORD_BITS)
+        dst_idx = _vget(w, SMP_DST_BITS)
+        coord = Reg(Bank.VI if ((w[2] >> 9) & 1) else Bank.TEMP, coord_idx)
+        dst = Reg(Bank.VI if ((w[2] >> 13) & 1) else Bank.TEMP, dst_idx)
+        return {
+            "cc": int(CC_SWAPPED_DEC[_vget(w, SMP_CC_BITS)]),
+            "sf": SF_STD_DEC[_vget(w, SMP_SF_BITS)],
+            "fence_set": _vget(w, SMP_FSET_BITS),
+            "fence_wait": _vget(w, SMP_FWAIT_BITS),
+            "dmn": _vget(w, SMP_DMN_BITS),
+            "lodm": _vget(w, SMP_LODM_BITS),
+            "chan": _vget(w, SMP_CHAN_BITS),
+            "sbmode": (w[2] >> 18) & 0x7,
+            "img_base": img_base,
+            "smp_base": smp_base,
+            "coord": coord,
+            "dst": dst,
+            "lod": lod,
+        }
+
+    if fam == "PSB_WR":
+        src0 = _slot_decode(EMI_SRC1_RANGES, _vget(w, PSBWR_SRC0_BITS))
+        src1 = _slot_decode(DMA_AUX_RANGES, _vget(w, PSBWR_SRC1_BITS))
+        if None in (src0, src1):
+            raise ValueError("invalid PSB_WR operand slot encoding")
+        return {
+            "cc": _vget(w, PSBWR_CC_BITS),
+            "sf": SF_STD_DEC[_vget(w, PSBWR_SF_BITS)],
+            "fence_set": _vget(w, PSBWR_FSET_BITS),
+            "fence_wait": _vget(w, PSBWR_FWAIT_BITS),
+            "wr_mode": _vget(w, PSBWR_MODE_BITS),
+            "is_64bit": bool((w[0] >> 20) & 1),
+            "end_flag": bool((w[0] >> 13) & 1),
+            "emit_tile_done": bool((w[1] >> 29) & 1),
+            "fmt_src0": _vget(w, PSBWR_FMT0_BITS),
+            "fmt_src1": _vget(w, PSBWR_FMT1_BITS),
+            "write_mask": _vget(w, PSBWR_WMASK_BITS),
+            "pout": _vget(w, PSBWR_POUT_BITS),
+            "src0": src0,
+            "src1": src1,
+        }
+
+    if fam == "PSB_RD":
+        dst = _slot_decode(PSBRD_DST_RANGES, _vget(w, PSBRD_DST_BITS))
+        if dst is None:
+            raise ValueError("invalid PSB_RD dst operand slot encoding")
+        return {
+            "cc": (w[0] >> 21) & 0x3,
+            "sf": SF_STD_DEC[_vget(w, PSBRD_SF_BITS)],
+            "fence_set": _vget(w, PSBRD_FSET_BITS),
+            "fence_wait": _vget(w, PSBRD_FWAIT_BITS),
+            "is_64bit": bool((w[0] >> 10) & 1),
+            "pout": _vget(w, PSBRD_POUT_BITS),
+            "dst": dst,
+        }
+
+    if fam == "AP":
+        sf_raw = _vget(w, AP_SF_BITS)
+        return {
+            "cc": _vget(w, AP_CC_BITS),
+            "sf_raw": sf_raw,
+            "fence_set": _vget(w, AP_FSET_BITS),
+            "fence_wait": _vget(w, AP_FWAIT_BITS),
+            "lm_off": _vget(w, AP_LM_BITS),
+            "barrier_mode": _vget(w, AP_BM_BITS),
+            "op": _vget(w, AP_OP_BITS),
+            "reinit": bool((w[0] >> 7) & 1),
+        }
+
+    # Remaining families (TAP/RLOAD/RSTORE): framed cleanly
     return {"raw_w": tuple(w[:length])}
 
 

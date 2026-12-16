@@ -38,6 +38,8 @@ jobs:
           python3 tools/freeusc/volcanic_bitdiff.py --self-test
           python3 tools/freeusc/rgx_sh_parser.py --self-test
           python3 tools/freeusc/gen_spirv_probes.py --self-test
+          python3 tools/freeusc/gen_graphics_probes.py --self-test
+          python3 tools/freeusc/verify_blackbox_probes.py --self-test
           python3 tools/freecs/freecs_packet_validator.py --self-test
           python3 freepvr-twin/freecs-validate --self-test
           python3 freepvr-twin/freeusc-sim --self-test
@@ -118,15 +120,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y gcc libvulkan-dev glslang-tools spirv-tools
 
-      - name: Compile standalone C11 Vulkan probe sweeper
+      - name: Compile standalone C11 Vulkan sweeper & black-box verifier
         run: |
           mkdir -p build
           gcc -std=c11 -O2 -Wall -Wextra -Werror \
             -o build/vk_pipeline_cache_sweeper \
             probes/vk_pipeline_cache_sweeper.c -lvulkan
+          gcc -std=c11 -O2 -Wall -Wextra -Werror \
+            -o build/vk_blackbox_verify \
+            probes/vk_blackbox_verify.c -lvulkan -lm
+          gcc -std=c11 -O2 -Wall -Wextra -Werror -DFREEPVR_BLACKBOX_SELFTEST \
+            -o build/bb_selftest probes/vk_blackbox_verify.c -lm
+          ./build/bb_selftest
 
-      - name: Regenerate & spirv-val all 37 paired-twin compute probes
+      - name: Regenerate & spirv-val all 56 compute + 14 graphics SPIR-V pairs
         run: |
           python3 tools/freeusc/gen_spirv_probes.py \
             --out-dir build/spirv-check \
+            --target-env vulkan1.2
+          python3 tools/freeusc/gen_graphics_probes.py \
+            --out-dir build/spirv-graphics-check \
             --target-env vulkan1.2
