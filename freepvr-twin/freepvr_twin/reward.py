@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 
 SCHEMA_VERSION = "freesilicon.twin.v1"
 VALID_DOMAINS = ("freecs", "freeusc", "freetile", "dgc0")
+ACCURACY_REQUIRED_DOMAINS = frozenset({"freeusc", "freetile", "dgc0"})
 VALID_TARGETS = (
     "volcanic-dxt-48-1536",
     "volcanic-cxtp-48-1536",
@@ -63,8 +64,11 @@ def reward_hard_gate(
     sram_bytes: Optional[int] = None,
     sram_limit_bytes: Optional[int] = None,
     est_hw_us: Optional[float] = None,
+    require_accuracy: bool = False,
 ) -> Optional[str]:
     """Return a hard-gate code when a metric cannot legally score as a pass."""
+    if require_accuracy and nmse is None:
+        return "NMSE_MISSING"
     if nmse is not None and not _is_nonneg_finite(nmse):
         return "NMSE_INVALID"
     if max_abs_err is not None and not _is_nonneg_finite(max_abs_err):
@@ -125,6 +129,7 @@ def compute_reward(
     sram_limit_bytes: Optional[int] = None,
     est_hw_us: Optional[float] = None,
     ref_hw_us: float = 10.0,
+    require_accuracy: bool = True,
 ) -> tuple[float, Dict[str, float]]:
     """Compute deterministic scalar GRPO reward in [-1.0, 1.0]."""
     gate = reward_hard_gate(
@@ -132,6 +137,7 @@ def compute_reward(
         sram_bytes=sram_bytes,
         sram_limit_bytes=sram_limit_bytes,
         est_hw_us=est_hw_us,
+        require_accuracy=require_accuracy,
     )
     if not passed or gate is not None:
         # Clamp failed hard-gate rewards strictly inside [-1.0, -0.1].
@@ -147,7 +153,7 @@ def compute_reward(
 
     # Passing kernels score in (0.0, 1.0]
     if nmse is None:
-        acc = 1.0
+        acc = 0.0
     else:
         acc = 1.0 / (1.0 + max(0.0, float(nmse)) * 1e4)
 
@@ -155,12 +161,12 @@ def compute_reward(
         util = max(0.0, min(1.0, float(sram_bytes) / float(sram_limit_bytes)))
         sram_eff = 1.0 - 0.5 * util
     else:
-        sram_eff = 1.0
+        sram_eff = 0.0
 
     if est_hw_us is not None and est_hw_us > 0.0:
         lat = 1.0 / (1.0 + float(est_hw_us) / max(1e-3, ref_hw_us))
     else:
-        lat = 1.0
+        lat = 0.0
 
     score = 0.50 * 1.0 + 0.30 * acc + 0.10 * sram_eff + 0.10 * lat
     score = max(1e-6, min(1.0, round(score, 6)))
@@ -197,12 +203,14 @@ def make_verdict(
     if isinstance(eval_ms, bool) or not isinstance(eval_ms, (int, float)):
         raise ValueError("eval_ms must be a number")
 
+    require_acc = domain in ACCURACY_REQUIRED_DOMAINS
     gate = reward_hard_gate(
         nmse=nmse,
         max_abs_err=max_abs_err,
         sram_bytes=sram_bytes,
         sram_limit_bytes=sram_limit_bytes,
         est_hw_us=est_hw_us,
+        require_accuracy=require_acc,
     )
     eval_num = float(eval_ms)
     eval_gate = None
@@ -221,6 +229,7 @@ def make_verdict(
         sram_bytes=sram_bytes,
         sram_limit_bytes=sram_limit_bytes,
         est_hw_us=est_hw_us,
+        require_accuracy=require_acc,
     )
     verdict: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -321,6 +330,20 @@ def validate_verdict_schema(verdict: Dict[str, Any]) -> List[str]:
         and sram_bytes > sram_limit
     ):
         errs.append("passing verdict exceeds sram_limit_bytes")
+    domain = verdict.get("domain")
+    if (
+        verdict.get("pass") is True
+        and domain in ACCURACY_REQUIRED_DOMAINS
+        and verdict.get("nmse") is None
+    ):
+        errs.append(f"passing verdict for domain {domain} requires non-null nmse")
+    rb = verdict.get("reward_breakdown")
+    if rb is not None and not isinstance(rb, dict):
+        errs.append("reward_breakdown must be object")
+    elif verdict.get("pass") is True and verdict.get("nmse") is None and isinstance(rb, dict):
+        acc_score = rb.get("accuracy_score", 0.0)
+        if not _is_nonneg_finite(acc_score) or float(acc_score) > 0.0:
+            errs.append("passing verdict with null nmse cannot have non-zero or invalid accuracy_score")
     if not isinstance(verdict.get("checks"), dict):
         errs.append("checks must be object")
     for d in verdict.get("diagnostics", []):

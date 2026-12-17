@@ -325,7 +325,7 @@ def build_valid_freecs_bundle() -> Dict[str, Any]:
     dce_sc_rect = (2423 << 48) | (0 << 32) | (1079 << 16) | 0
     dce_sc_emit = (0x0A << 56) | 0x3
     dce_draw0 = (0x06 << 56) | (0xFFFFFFFF << 24) | (1 << 23) | (4 << 19) | (1 << 7)
-    dce_draw1 = (2 << 55) | (0x8000400000 >> 3)
+    dce_draw1 = (2 << 55) | (0x8000400010 >> 3)
     dce_draw2 = (0xFC << 48) | (0x8000400100 >> 2)
     dce_bar = 0x0C << 56
     dce_term = (0x01 << 56) | (3 << 46) | (0x8000300100 >> 2)
@@ -338,7 +338,7 @@ def build_valid_freecs_bundle() -> Dict[str, Any]:
     ppp_words[1] = (1 << 29) | (0xFF << 20) | (1 << 16)
     ppp_words[2] = (0 << 28) | (0 << 25) | (1 << 21) | (7 << 17) | (16 << 8)
     ppp_words[4] = 0x00003000  # 16B aligned PDS data addr
-    ppp_words[5] = (1 << 29) | (0 << 27) | 42  # FSR 2x1, table index 42
+    ppp_words[5] = (1 << 29) | (0 << 27) | 0  # FSR 2x1, table index 0
     ppp_words[6] = (0 << 16) | 1023  # 10-bit 32K region clip X
     ppp_words[7] = (0 << 16) | 1023  # 10-bit 32K region clip Y
     ps_entry = [
