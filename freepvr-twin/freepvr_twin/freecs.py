@@ -61,6 +61,25 @@ DCE_NON_INDEXED_ARG_DESC = 0x1000000000000000
 DCE_INDEXED_ARG_DESC = (0x0000000000000000, 0x2000000000000004)
 DCE_HANDLE_VA_LIMIT = 1 << 35  # 32 GiB lower window for (va >> 3) in [31:0]
 
+# Volcanic FBCDC v5 / Arch 6 constants
+FBCDC_VERSION = 5
+FBCDC_ALGORITHM = 5
+FBCDC_ARCHITECTURE = 6
+FBCDC_DESC_SIZE = 16
+FBCDC_DEFAULT_MAX_SLOTS = 2048
+FBCDC_LARGE_MAX_SLOTS = 32
+FBCDC_LARGE_THRESHOLD = 256 * 1024 * 1024
+FBCDC_HEADER_ALIGN_BYTES = 256
+FBCDC_TILE_BYTES = 256
+FBCDC_INDIRECT_BIT = 1 << 47
+FBCDC_LARGE_BIT = 1 << 39
+FBCDC_DEFAULT_SLOT_SHIFT = 28
+FBCDC_LARGE_SLOT_SHIFT = 34
+
+TEXSTATE_FMT_F10F11F11 = 61
+TEXSTATE_LEGACY_F10F11F11 = 58
+PBE_VALID_SWIZ = frozenset(range(6))
+
 # Valid Volcanic TA_STATE_HEADER mask (bits 5, 6, 9 removed on Volcanic!)
 TA_HEADER_LEGACY_REMOVED_BITS = (1 << 5) | (1 << 6) | (1 << 9)
 TA_HEADER_VALID_MASK = (
@@ -810,6 +829,116 @@ def validate_cdm_stream(
 # 3. VDM / 64-bit QWORD DCE Stream & Handle Buffer Validator
 # ---------------------------------------------------------------------------
 
+def calc_volcanic_tiles_in_flight(
+    max_fs_shared_dwords: int,
+    pout_dwords: int = 2,
+    samples: int = 1,
+) -> int:
+    """Compute per-SPU CR_ISP_CTL[18:16] tiles-in-flight cap from shared & POUT budgets."""
+    default_tif = 4
+    width_dwords = 8 if pout_dwords > 4 else (4 if pout_dwords > 2 else 2)
+    eff_pout = width_dwords * max(int(samples), 1)
+    pout_tif = 1 if eff_pout > 8 else (2 if eff_pout > 4 else default_tif)
+
+    sh_tif = default_tif
+    if max_fs_shared_dwords > 0:
+        capped = min(int(max_fs_shared_dwords), 512)
+        sh_dw = (capped + 15) & ~15
+        sh_tif = 512 // max(sh_dw, 16)
+
+    tif = min(pout_tif, sh_tif)
+    return max(1, min(tif, 7))
+
+
+def fbcdc_encode_vaddr(slot_index: int, is_large: bool = False) -> int:
+    """Encode 48-bit Volcanic FBCDC v5/Arch 6 indirect descriptor virtual address."""
+    if is_large:
+        return (
+            FBCDC_INDIRECT_BIT
+            | FBCDC_LARGE_BIT
+            | ((int(slot_index) & (FBCDC_LARGE_MAX_SLOTS - 1)) << FBCDC_LARGE_SLOT_SHIFT)
+        )
+    return FBCDC_INDIRECT_BIT | (
+        (int(slot_index) & (FBCDC_DEFAULT_MAX_SLOTS - 1)) << FBCDC_DEFAULT_SLOT_SHIFT
+    )
+
+
+def fbcdc_calc_header_size(data_bytes: int) -> int:
+    """Compute 256B-aligned FBCDC tile header region size in bytes."""
+    num_tiles = (int(data_bytes) + (FBCDC_TILE_BYTES - 1)) >> 8
+    return (num_tiles + (FBCDC_HEADER_ALIGN_BYTES - 1)) & 0x3FFFFF00
+
+
+def validate_fbcdc_descriptor(
+    desc_words_in: Any,
+    diags: List[Diagnostic],
+    *,
+    expected_data_addr: Optional[int] = None,
+    expected_tile_shape: Optional[int] = None,
+    field_prefix: str = "fbcdc_desc",
+) -> Optional[Dict[str, Any]]:
+    """Validate a 16-byte (4x u32) Volcanic FBCDC v5/Arch 6 FBSC surface descriptor."""
+    words, err_kind, err_msg = _safe_u32_list(desc_words_in)
+    if err_kind is not None or words is None or len(words) != 4:
+        _err(
+            diags,
+            "FBCDC_DESC_LEN",
+            f"FBCDC descriptor requires 4 u32 words (16B): {err_msg or 'bad length'}",
+            field=field_prefix,
+        )
+        return None
+    d0, d1, d2, d3 = words
+    data_addr = ((d0 | ((d1 & 0xFF) << 32)) << 8)
+    pixfmt = (d1 >> 8) & 0xFF
+    swizzle = (d1 >> 16) & 0xF
+    lossy = bool((d1 >> 20) & 1)
+    decorr_mode = (d1 >> 22) & 0x3
+    tile_shape = (d1 >> 27) & 0x3
+    msaa = (d1 >> 29) & 0x3
+    desc_ok = True
+    if data_addr == 0:
+        desc_ok = False
+        _err(diags, "FBCDC_DESC_ZERO_ADDR", "FBCDC descriptor data_addr is 0", field=f"{field_prefix}.data_addr")
+    elif expected_data_addr is not None and data_addr != expected_data_addr:
+        desc_ok = False
+        _err(
+            diags,
+            "FBCDC_DESC_ADDR_MISMATCH",
+            f"FBCDC descriptor data_addr=0x{data_addr:x} != expected 0x{expected_data_addr:x}",
+            field=f"{field_prefix}.data_addr",
+        )
+    if tile_shape not in (1, 2, 3):
+        desc_ok = False
+        _err(
+            diags,
+            "FBCDC_DESC_BAD_TILE_SHAPE",
+            f"FBCDC tile_shape={tile_shape} not in {{1(8x8),2(16x4),3(32x2)}}",
+            field=f"{field_prefix}.tile_shape",
+        )
+    elif expected_tile_shape is not None and tile_shape != expected_tile_shape:
+        desc_ok = False
+        _err(
+            diags,
+            "FBCDC_DESC_TILE_SHAPE_MISMATCH",
+            f"FBCDC tile_shape={tile_shape} != PBE/TEXSTATE fbc_mode={expected_tile_shape}",
+            field=f"{field_prefix}.tile_shape",
+        )
+    if not desc_ok:
+        return None
+    return {
+        "data_addr": data_addr,
+        "pixfmt": pixfmt,
+        "swizzle": swizzle,
+        "lossy": lossy,
+        "decorr_mode": decorr_mode,
+        "twiddled": bool((d1 >> 25) & 1),
+        "tile_shape": tile_shape,
+        "msaa": msaa,
+        "packed_8x8": bool((d1 >> 31) & 1),
+        "clear_color": d2 | (d3 << 32),
+    }
+
+
 def validate_dce_stream(
     qwords_in: Any,
     diags: List[Diagnostic],
@@ -817,11 +946,59 @@ def validate_dce_stream(
     *,
     handle_entries: Optional[Sequence[int]] = None,
     draw_arg_descs: Optional[Sequence[Dict[str, Any]]] = None,
+    resident_desc: Optional[Sequence[int]] = None,
     require_descriptors: bool = False,
     require_terminate: bool = True,
 ) -> None:
-    """Validate Volcanic 64-bit QWORD DCE component stream, handle buffer, and draw-arg descriptors."""
+    """Validate Volcanic 64-bit QWORD DCE component stream, resident descs, handles, and draws."""
     ok = True
+
+    if resident_desc is not None:
+        rd_qws, rd_err, rd_msg = _safe_u64_list(resident_desc)
+        if rd_err is not None or rd_qws is None or len(rd_qws) != 2:
+            ok = False
+            _err(
+                diags,
+                "DCE_RESIDENT_DESC_LEN",
+                f"DCE resident_desc must be 2 QWORDs (RESIDENT_DESC0..1): {rd_msg or 'bad length'}",
+                field="dce.resident_desc",
+            )
+        else:
+            rd0, rd1 = rd_qws
+            if ((rd0 >> 45) & 1) == 0:
+                ok = False
+                _err(
+                    diags,
+                    "DCE_RESIDENT_DISABLE",
+                    "DCE_RESIDENT_DESC0.resident_enable (bit 45) is 0",
+                    field="dce.resident_desc",
+                )
+            hbuf_va = (rd0 & ((1 << 37) - 1)) << 3
+            if hbuf_va == 0 or hbuf_va >= DCE_HANDLE_VA_LIMIT:
+                ok = False
+                _err(
+                    diags,
+                    "DCE_RESIDENT_HANDLE_ADDR",
+                    f"DCE_RESIDENT_DESC0 handle_buf_addr=0x{hbuf_va:x} invalid",
+                    field="dce.resident_desc",
+                )
+            if ((rd1 >> 48) & 1) == 0:
+                ok = False
+                _err(
+                    diags,
+                    "DCE_RESIDENT_DESC_INVALID",
+                    "DCE_RESIDENT_DESC1.desc_valid (bit 48) is 0",
+                    field="dce.resident_desc",
+                )
+            desc_va = ((rd1 >> 3) & ((1 << 37) - 1)) << 3
+            if desc_va == 0:
+                ok = False
+                _err(
+                    diags,
+                    "DCE_RESIDENT_DESC_ZERO_ADDR",
+                    "DCE_RESIDENT_DESC1 desc_addr is 0",
+                    field="dce.resident_desc",
+                )
 
     if handle_entries is None:
         if require_descriptors:
@@ -1088,6 +1265,18 @@ def validate_dce_stream(
             if draw_addr == 0:
                 ok = False
                 _err(diags, "DCE_DRAW_ZERO_DATA_ADDR", "draw_data_addr is 0", offset=off_bytes + 16, field="draw_data_addr")
+            if ind_cnt == 1:
+                qw3 = qwords[i + 3]
+                ind_addr = (qw3 & ((1 << 46) - 1)) << 2
+                if ind_addr == 0:
+                    ok = False
+                    _err(
+                        diags,
+                        "DCE_DRAW_ZERO_INDIRECT_COUNT_ADDR",
+                        "DCE_DRAW3 indirect_count_addr is 0 while indirect_count_present=1",
+                        offset=off_bytes + 24,
+                        field="indirect_count_addr",
+                    )
             draws.append((off_bytes, arg_addr, arg_cnt))
             i += needed
         elif op == 0x07:  # DCE_DEPTH_BIAS_UPDATE (2 QW)
@@ -1286,15 +1475,17 @@ def validate_ppp_state(
     else:
         cursor = 1
         bpres = False
+        passtype_front: Optional[int] = None
+        coeff_prog_present = False
         if hdr & (1 << 0):
             ispctl = words[cursor]
             bpres = bool((ispctl >> 18) & 1)
             cursor += 1
         if hdr & (1 << 1):
             ispa = words[cursor]
-            passtype = (ispa >> 25) & 0x7
-            if passtype not in (0, 1, 2, 5):
-                _warn(diags, "PPP_ISPA_UNUSUAL_PASSTYPE", f"TA_STATE_ISPA passtype={passtype}", offset=cursor * 4)
+            passtype_front = (ispa >> 25) & 0x7
+            if passtype_front not in (0, 1, 2, 5):
+                _warn(diags, "PPP_ISPA_UNUSUAL_PASSTYPE", f"TA_STATE_ISPA passtype={passtype_front}", offset=cursor * 4)
             cursor += 1
         if hdr & (1 << 2):
             cursor += 1
@@ -1327,11 +1518,13 @@ def validate_ppp_state(
             cursor += 1
         if hdr & (1 << 8):
             fsr = words[cursor]
+            coeff_prog_present = bool((fsr >> 31) & 1)
             fw = (fsr >> 29) & 0x3
             fh = (fsr >> 27) & 0x3
             fc0 = (fsr >> 24) & 0x7
             fc1 = (fsr >> 21) & 0x7
             shader_table_index = fsr & 0x1FFFFF
+            checks["ppp_coeff_prog_present"] = coeff_prog_present
             if fw > 2 or fh > 2:
                 ok = False
                 _err(diags, "PPP_FSR_SIZE_INVALID", f"FSR size log2 ({fw}, {fh}) > 2 (max 4px)", offset=cursor * 4, field="fsr_size")
@@ -1401,6 +1594,7 @@ def validate_ppp_state(
                 field="pixel_shader_table.entries",
             )
         else:
+            max_usc_shared_dwords = 0
             for idx, ent in enumerate(entries):
                 ent_qws, ent_err, _ent_msg = (
                     _safe_u64_list(ent) if isinstance(ent, (list, tuple)) else (None, "invalid", "not a sequence")
@@ -1410,15 +1604,39 @@ def validate_ppp_state(
                     _err(diags, "PPP_PSTBL_ENTRY_LEN", f"PS table entry[{idx}] must be 2 QWORDs (16B)", offset=idx * 16)
                     continue
                 _e0, e1 = ent_qws[0], ent_qws[1]
-                if ((e1 >> 9) & 1) == 0:
+                prim_pack_en = (e1 >> 8) & 1
+                disable_tri_merge = (e1 >> 9) & 1
+                usc_unified_chunks = e1 & 0x7F
+                pds_coeff_data_size = (e1 >> 22) & 0x1F
+                pds_coeff_code_base = ((e1 >> 36) & 0xFFFFFFF) << 4
+                max_usc_shared_dwords = max(max_usc_shared_dwords, usc_unified_chunks * 16)
+                if prim_pack_en == 0:
                     ok = False
                     _err(
                         diags,
-                        "PPP_PSTBL_VALID_BIT_CLEAR",
-                        f"PS table entry[{idx}] entry_valid_flag (bit 9) is 0",
+                        "PPP_PSTBL_PRIM_PACK_CLEAR",
+                        f"PS table entry[{idx}] prim_pack_en (bit 8) is 0 (must be 1 on Volcanic)",
                         offset=idx * 16 + 8,
-                        field="entry_valid_flag",
+                        field="prim_pack_en",
                     )
+                if (hdr & (1 << 8)) and coeff_prog_present and pds_coeff_code_base == 0 and pds_coeff_data_size > 0:
+                    ok = False
+                    _err(
+                        diags,
+                        "PPP_PSTBL_COEFF_BASE_ZERO",
+                        f"PS table entry[{idx}] has coeff_prog_present=1 and pds_coeff_data_size={pds_coeff_data_size} with zero pds_coeff_code_base",
+                        offset=idx * 16 + 8,
+                        field="pds_coeff_code_base",
+                    )
+                if passtype_front in (1, 2) and disable_tri_merge == 0 and shader_table_index == idx:
+                    _warn(
+                        diags,
+                        "PPP_PSTBL_TRI_MERGE_HAZARD",
+                        f"PS table entry[{idx}] disable_tri_merge (bit 9) is 0 on non-opaque passtype={passtype_front}",
+                        offset=idx * 16 + 8,
+                        field="disable_tri_merge",
+                    )
+            checks["ppp_pstbl_max_shared_dwords"] = max_usc_shared_dwords
             if shader_table_index is not None and shader_table_index >= len(entries):
                 ok = False
                 _err(
@@ -1437,6 +1655,183 @@ def validate_ppp_state(
 # 5. PBE / ISP / ZLS v2 Validator
 # ---------------------------------------------------------------------------
 
+def _validate_pbe_target(
+    pbe: Dict[str, Any],
+    diags: List[Diagnostic],
+    checks: Dict[str, Any],
+    *,
+    prefix: str = "pbe",
+) -> Tuple[bool, Optional[Tuple[int, int]]]:
+    """Validate one Volcanic PBE state/reg target; returns (ok, (mrt_index, source_pos))."""
+    ok = True
+    mrt_pos: Optional[Tuple[int, int]] = None
+    sw_raw = pbe.get("state_words")
+    emptytile = False
+    va = 0
+
+    if sw_raw is None:
+        ok = False
+        _err(diags, "PBE_STATE_WORDS_LEN", "PBE requires 3 state words (missing state_words)", field=f"{prefix}.state_words")
+    else:
+        sw, sw_err, sw_msg = _safe_u32_list(sw_raw)
+        if sw_err is not None or sw is None:
+            ok = False
+            _err(diags, "PBE_STATE_WORDS_LEN", f"PBE state_words invalid: {sw_msg}", field=f"{prefix}.state_words")
+        elif len(sw) != 3:
+            ok = False
+            _err(diags, "PBE_STATE_WORDS_LEN", f"PBE requires 3 state words, got {len(sw)}", field=f"{prefix}.state_words")
+        else:
+            sw0, sw1, sw2 = sw
+            emptytile = bool((sw1 >> 14) & 1)
+            sw1_gamma = bool((sw1 >> 29) & 1)
+            mrt_index = (sw1 >> 23) & 0x7
+            source_pos = (sw2 >> 2) & 0xF
+            source_format = sw2 & 0x3
+            mrt_pos = (mrt_index, source_pos)
+            va = sw0 | ((sw1 & 0x1FFF) << 32) | (((sw1 >> 13) & 1) << 47)
+
+            if sw1_gamma and not bool(pbe.get("allow_downscale_gamma", False)):
+                ok = False
+                _err(
+                    diags,
+                    "PBE_SW1_GAMMA_DOWNSCALE_HAZARD",
+                    "PBESTATE_STATE_WORD1[29] gamma=1 triggers 2x2 downscale on Volcanic silicon; use PBESTATE_REG_WORD0[6:5] gamma_reg for linear-to-sRGB",
+                    field="PBESTATE_STATE_WORD1.gamma",
+                )
+            if source_format == 1:
+                ok = False
+                _err(
+                    diags,
+                    "PBE_RESERVED_SOURCE_FORMAT",
+                    "PBESTATE_STATE_WORD2.source_format=1 is reserved",
+                    field="PBESTATE_STATE_WORD2.source_format",
+                )
+            if "expected_mrt_index" in pbe and pbe["expected_mrt_index"] is not None:
+                exp_mrt = _as_int(pbe["expected_mrt_index"], min_val=0, max_val=7)
+                if exp_mrt is None or mrt_index != exp_mrt:
+                    ok = False
+                    _err(
+                        diags,
+                        "PBE_MRT_INDEX_MISMATCH",
+                        f"PBESTATE_STATE_WORD1.mrt_index={mrt_index} != expected {pbe['expected_mrt_index']!r}",
+                        field="PBESTATE_STATE_WORD1.mrt_index",
+                    )
+            if "expected_source_pos" in pbe and pbe["expected_source_pos"] is not None:
+                exp_pos = _as_int(pbe["expected_source_pos"], min_val=0, max_val=15)
+                if exp_pos is None or source_pos != exp_pos:
+                    ok = False
+                    _err(
+                        diags,
+                        "PBE_SOURCE_POS_MISMATCH",
+                        f"PBESTATE_STATE_WORD2.source_pos={source_pos} != expected {pbe['expected_source_pos']!r}",
+                        field="PBESTATE_STATE_WORD2.source_pos",
+                    )
+            if "expected_va" in pbe and pbe["expected_va"] is not None:
+                exp_va = _as_int(pbe["expected_va"], min_val=0)
+                if exp_va is None:
+                    ok = False
+                    _err(diags, "PBE_VA_MISMATCH", f"PBE expected_va invalid: {pbe['expected_va']!r}", field="PBESTATE_STATE_WORD0")
+                elif va == (exp_va >> 2) and exp_va != 0:
+                    ok = False
+                    _err(
+                        diags,
+                        "PBE_ROGUE_SHIFT2_VA",
+                        f"PBE STATE_WORD0..1 VA=0x{va:x} equals expected_va>>2 (0x{exp_va:x}>>2); Volcanic PBE uses raw byte VA (shift=0)",
+                        field="PBESTATE_STATE_WORD0",
+                    )
+                elif va != exp_va:
+                    ok = False
+                    _err(diags, "PBE_VA_MISMATCH", f"PBE VA=0x{va:x} != expected 0x{exp_va:x}", field="PBESTATE_STATE_WORD0")
+            if emptytile and (sw0 != 0 or sw2 != 0):
+                ok = False
+                _err(diags, "PBE_EMPTYTILE_NONZERO", "PBE emptytile=1 requires STATE_WORD0=0 and STATE_WORD2=0", field="emptytile")
+            if not emptytile and va == 0 and pbe.get("expected_va") is None:
+                ok = False
+                _err(diags, "PBE_ZERO_VA", "Non-empty PBE emit has zero surface VA", field="PBESTATE_STATE_WORD0")
+            if (sw2 >> 6) != 0:
+                _warn(diags, "PBE_SW2_EXTRA_BITS", f"STATE_WORD2 has bits above [5:0] set (0x{sw2:08x})", field="PBESTATE_STATE_WORD2")
+
+    rw_raw = pbe.get("reg_words")
+    if rw_raw is None:
+        ok = False
+        _err(diags, "PBE_REG_WORDS_LEN", "PBE requires 3 64-bit reg words (missing reg_words)", field=f"{prefix}.reg_words")
+    else:
+        rw, rw_err, rw_msg = _safe_u64_list(rw_raw)
+        if rw_err is not None or rw is None:
+            ok = False
+            _err(diags, "PBE_REG_WORDS_LEN", f"PBE reg_words invalid: {rw_msg}", field=f"{prefix}.reg_words")
+        elif len(rw) != 3:
+            ok = False
+            _err(diags, "PBE_REG_WORDS_LEN", f"PBE requires 3 64-bit reg words, got {len(rw)}", field=f"{prefix}.reg_words")
+        else:
+            rw0, rw1, rw2 = rw
+            sx = (rw0 >> 24) & 0x1F
+            sy = (rw0 >> 29) & 0x1F
+            sz = (rw0 >> 34) & 0x1F
+            memlayout = (rw0 >> 22) & 0x3
+            memlayout_en = (rw0 >> 8) & 1
+            gamma_reg = (rw0 >> 5) & 0x3
+            fbc_mode = (rw0 >> 3) & 0x3
+            swiz = [(rw0 >> sh) & 0x7 for sh in (10, 13, 16, 19)]
+            if sx > 15 or sy > 15 or sz > 15:
+                ok = False
+                _err(diags, "PBE_LOG2_DIM_OOB", f"PBE log2 dims ({sx},{sy},{sz}) exceed 15 (32K)", field="PBESTATE_REG_WORD0")
+            if any(s not in PBE_VALID_SWIZ for s in swiz):
+                ok = False
+                _err(diags, "PBE_INVALID_SWIZ", f"PBE swiz_chan0..3={swiz} has reserved value >= 6", field="PBESTATE_REG_WORD0")
+            if memlayout != 3 and memlayout_en == 0:
+                ok = False
+                _err(diags, "PBE_MEMLAYOUT_DISABLED", f"PBESTATE_REG_WORD0.memlayout_en=0 while memlayout={memlayout}", field="PBESTATE_REG_WORD0.memlayout_en")
+            if gamma_reg > 1:
+                ok = False
+                _err(diags, "PBE_REG_GAMMA_INVALID", f"PBESTATE_REG_WORD0.gamma={gamma_reg} > 1", field="PBESTATE_REG_WORD0.gamma")
+            min_x = (rw1 >> 48) & 0xFFFF
+            max_x = (rw1 >> 32) & 0xFFFF
+            min_y = (rw1 >> 16) & 0xFFFF
+            max_y = rw1 & 0xFFFF
+            if min_x > max_x or min_y > max_y or max_x >= 32768 or max_y >= 32768:
+                ok = False
+                _err(
+                    diags,
+                    "PBE_CLIP_BOUNDS",
+                    f"PBE clip ({min_x}..{max_x}, {min_y}..{max_y}) invalid or >= 32768",
+                    field="PBESTATE_REG_WORD1",
+                )
+            linestride_m1 = (rw2 >> 32) & 0xFFFF
+            if memlayout == 0 and linestride_m1 < max_x:
+                ok = False
+                _err(
+                    diags,
+                    "PBE_LINESTRIDE_TOO_SMALL",
+                    f"Linear PBE linestride={linestride_m1 + 1}px < maxclip_x+1={max_x + 1}px",
+                    field="PBESTATE_REG_WORD2.linestride",
+                )
+            if fbc_mode != 0 and not emptytile and sw_raw is not None:
+                if (va & FBCDC_INDIRECT_BIT) == 0 and not bool(pbe.get("allow_direct_fbcdc", False)):
+                    ok = False
+                    _err(
+                        diags,
+                        "PBE_FBCDC_NOT_INDIRECT",
+                        f"PBE fbc_mode={fbc_mode} requires FBCDC bit 47 indirect descriptor VA (got 0x{va:x})",
+                        field="PBESTATE_STATE_WORD1.address_top",
+                    )
+            if "fbcdc_desc" in pbe and pbe["fbcdc_desc"] is not None:
+                if (
+                    validate_fbcdc_descriptor(
+                        pbe["fbcdc_desc"],
+                        diags,
+                        expected_tile_shape=fbc_mode if fbc_mode != 0 else None,
+                        field_prefix=f"{prefix}.fbcdc_desc",
+                    )
+                    is None
+                ):
+                    ok = False
+            checks[f"{prefix}_gamma_reg"] = gamma_reg
+            checks[f"{prefix}_fbc_mode"] = fbc_mode
+
+    return ok, mrt_pos
+
+
 def validate_pbe_isp_zls(spec: Dict[str, Any], diags: List[Diagnostic], checks: Dict[str, Any]) -> None:
     """Validate Volcanic PBE STATE_WORD0..2 + REG_WORD0..2, ISP_CTL, and ZLS v2."""
     ok = True
@@ -1450,79 +1845,37 @@ def validate_pbe_isp_zls(spec: Dict[str, Any], diags: List[Diagnostic], checks: 
             ok = False
             _err(diags, "PBE_INVALID_SECTION", "pbe must be a non-empty dict", field="pbe")
         else:
-            sw_raw = pbe.get("state_words")
-            if sw_raw is None:
-                ok = False
-                _err(diags, "PBE_STATE_WORDS_LEN", "PBE requires 3 state words (missing state_words)", field="pbe.state_words")
-            else:
-                sw, sw_err, sw_msg = _safe_u32_list(sw_raw)
-                if sw_err is not None or sw is None:
+            targets = pbe.get("targets")
+            if targets is not None:
+                if not isinstance(targets, (list, tuple)) or len(targets) == 0:
                     ok = False
-                    _err(diags, "PBE_STATE_WORDS_LEN", f"PBE state_words invalid: {sw_msg}", field="pbe.state_words")
-                elif len(sw) != 3:
-                    ok = False
-                    _err(diags, "PBE_STATE_WORDS_LEN", f"PBE requires 3 state words, got {len(sw)}", field="pbe.state_words")
+                    _err(diags, "PBE_INVALID_SECTION", "pbe.targets must be a non-empty list", field="pbe.targets")
                 else:
-                    sw0, sw1, sw2 = sw
-                    emptytile = bool((sw1 >> 14) & 1)
-                    va = sw0 | ((sw1 & 0x1FFF) << 32) | (((sw1 >> 13) & 1) << 47)
-                    if "expected_va" in pbe and pbe["expected_va"] is not None:
-                        exp_va = _as_int(pbe["expected_va"], min_val=0)
-                        if exp_va is None:
+                    seen_mrt: set[int] = set()
+                    seen_pos: set[int] = set()
+                    for idx, tgt in enumerate(targets):
+                        if not isinstance(tgt, dict):
                             ok = False
-                            _err(diags, "PBE_VA_MISMATCH", f"PBE expected_va invalid: {pbe['expected_va']!r}", field="PBESTATE_STATE_WORD0")
-                        elif va == (exp_va >> 2) and exp_va != 0:
+                            _err(diags, "PBE_INVALID_SECTION", f"pbe.targets[{idx}] must be a dict", field="pbe.targets")
+                            continue
+                        t_ok, mrt_pos = _validate_pbe_target(tgt, diags, checks, prefix=f"pbe_rt{idx}")
+                        if not t_ok:
                             ok = False
-                            _err(
-                                diags,
-                                "PBE_ROGUE_SHIFT2_VA",
-                                f"PBE STATE_WORD0..1 VA=0x{va:x} equals expected_va>>2 (0x{exp_va:x}>>2); Volcanic PBE uses raw byte VA (shift=0)",
-                                field="PBESTATE_STATE_WORD0",
-                            )
-                        elif va != exp_va:
-                            ok = False
-                            _err(diags, "PBE_VA_MISMATCH", f"PBE VA=0x{va:x} != expected 0x{exp_va:x}", field="PBESTATE_STATE_WORD0")
-                    if emptytile and (sw0 != 0 or sw2 != 0):
-                        ok = False
-                        _err(diags, "PBE_EMPTYTILE_NONZERO", "PBE emptytile=1 requires STATE_WORD0=0 and STATE_WORD2=0", field="emptytile")
-                    if not emptytile and va == 0 and pbe.get("expected_va") is None:
-                        ok = False
-                        _err(diags, "PBE_ZERO_VA", "Non-empty PBE emit has zero surface VA", field="PBESTATE_STATE_WORD0")
-                    if (sw2 >> 6) != 0:
-                        _warn(diags, "PBE_SW2_EXTRA_BITS", f"STATE_WORD2 has bits above [5:0] set (0x{sw2:08x})", field="PBESTATE_STATE_WORD2")
-
-            rw_raw = pbe.get("reg_words")
-            if rw_raw is None:
-                ok = False
-                _err(diags, "PBE_REG_WORDS_LEN", "PBE requires 3 64-bit reg words (missing reg_words)", field="pbe.reg_words")
+                        if mrt_pos is not None:
+                            mrt_idx, src_pos = mrt_pos
+                            if mrt_idx in seen_mrt:
+                                ok = False
+                                _err(diags, "PBE_DUPLICATE_MRT_INDEX", f"Duplicate MRT index {mrt_idx} in pbe.targets", field="PBESTATE_STATE_WORD1.mrt_index")
+                            seen_mrt.add(mrt_idx)
+                            if src_pos in seen_pos:
+                                ok = False
+                                _err(diags, "PBE_DUPLICATE_SOURCE_POS", f"Overlapping POUT source_pos {src_pos} in pbe.targets", field="PBESTATE_STATE_WORD2.source_pos")
+                            seen_pos.add(src_pos)
+                    checks["pbe_rt_count"] = len(targets)
             else:
-                rw, rw_err, rw_msg = _safe_u64_list(rw_raw)
-                if rw_err is not None or rw is None:
+                t_ok, _ = _validate_pbe_target(pbe, diags, checks, prefix="pbe")
+                if not t_ok:
                     ok = False
-                    _err(diags, "PBE_REG_WORDS_LEN", f"PBE reg_words invalid: {rw_msg}", field="pbe.reg_words")
-                elif len(rw) != 3:
-                    ok = False
-                    _err(diags, "PBE_REG_WORDS_LEN", f"PBE requires 3 64-bit reg words, got {len(rw)}", field="pbe.reg_words")
-                else:
-                    rw0, rw1, _rw2 = rw
-                    sx = (rw0 >> 24) & 0x1F
-                    sy = (rw0 >> 29) & 0x1F
-                    sz = (rw0 >> 34) & 0x1F
-                    if sx > 15 or sy > 15 or sz > 15:
-                        ok = False
-                        _err(diags, "PBE_LOG2_DIM_OOB", f"PBE log2 dims ({sx},{sy},{sz}) exceed 15 (32K)", field="PBESTATE_REG_WORD0")
-                    min_x = (rw1 >> 48) & 0xFFFF
-                    max_x = (rw1 >> 32) & 0xFFFF
-                    min_y = (rw1 >> 16) & 0xFFFF
-                    max_y = rw1 & 0xFFFF
-                    if min_x > max_x or min_y > max_y or max_x >= 32768 or max_y >= 32768:
-                        ok = False
-                        _err(
-                            diags,
-                            "PBE_CLIP_BOUNDS",
-                            f"PBE clip ({min_x}..{max_x}, {min_y}..{max_y}) invalid or >= 32768",
-                            field="PBESTATE_REG_WORD1",
-                        )
 
     if "isp" in spec:
         isp = spec["isp"]
@@ -1563,6 +1916,41 @@ def validate_pbe_isp_zls(spec: Dict[str, Any], diags: List[Diagnostic], checks: 
                 elif (ps & (1 << 15)) or (ps & (1 << 31)):
                     ok = False
                     _err(diags, "PPP_SCREEN_RESERVED", f"CR_PPP_SCREEN=0x{ps:08x} sets reserved bit 15 or 31", field="CR_PPP_SCREEN")
+            if "isp_ctl" in isp and isp["isp_ctl"] is not None:
+                isp_ctl = _as_int(isp["isp_ctl"], min_val=0, max_val=0xFFFFFFFF)
+                if isp_ctl is None:
+                    ok = False
+                    _err(diags, "ISP_CTL_INVALID", f"CR_ISP_CTL={isp['isp_ctl']!r} invalid u32", field="CR_ISP_CTL")
+                else:
+                    tif = (isp_ctl >> 16) & 0x7
+                    checks["isp_tiles_in_flight"] = tif
+                    if tif == 0:
+                        ok = False
+                        _err(
+                            diags,
+                            "ISP_TILES_IN_FLIGHT_ZERO",
+                            "CR_ISP_CTL[18:16] tiles_in_flight_pipe_ctl=0 disables all ISP pipes and locks up the 3D DM",
+                            field="CR_ISP_CTL.tiles_in_flight",
+                        )
+                    else:
+                        sh_dw = _as_int(isp.get("max_fs_shared_dwords"), min_val=0)
+                        if sh_dw is None:
+                            sh_dw = int(checks.get("ppp_pstbl_max_shared_dwords", 0))
+                        pout_dw = _as_int(isp.get("pout_dwords"), min_val=1) or 2
+                        aa_samples = _as_int(isp.get("samples"), min_val=1)
+                        if aa_samples is None:
+                            aa_mode = _as_int(isp.get("isp_aa"), min_val=0) or 0
+                            aa_samples = 1 << aa_mode
+                        cap_tif = calc_volcanic_tiles_in_flight(sh_dw, pout_dw, aa_samples)
+                        checks["isp_tiles_in_flight_cap"] = cap_tif
+                        if tif > cap_tif:
+                            ok = False
+                            _err(
+                                diags,
+                                "ISP_TILES_IN_FLIGHT_OVERFLOW",
+                                f"CR_ISP_CTL tiles_in_flight={tif} exceeds capacity cap {cap_tif} (shared_dw={sh_dw}, pout_dw={pout_dw}, samples={aa_samples})",
+                                field="CR_ISP_CTL.tiles_in_flight",
+                            )
 
     if "zls_v2" in spec:
         zls = spec["zls_v2"]
@@ -1747,12 +2135,31 @@ def validate_pds_texstate(spec: Dict[str, Any], diags: List[Diagnostic], checks:
                 else:
                     w0, w1, w2 = img[0], img[1], img[2]
                     textype = w0 & 0x7
+                    texformat = (w0 >> 15) & 0xFF
                     width_m1 = (w0 >> 27) & 0x7FFF
                     height_m1 = (w0 >> 42) & 0x7FFF
                     top_junk = (w0 >> 57) & 0x7F
                     if textype > 5:
                         ok = False
                         _err(diags, "TEXSTATE_BAD_TEXTYPE", f"IMAGE_WORD0 textype={textype} > 5", field="IMAGE_WORD0.textype")
+                    if texformat == TEXSTATE_LEGACY_F10F11F11:
+                        ok = False
+                        _err(
+                            diags,
+                            "TEXSTATE_F10F11F11_WRONG_CODE",
+                            "IMAGE_WORD0 texformat=58 is wrong for F10F11F11 on Volcanic (silicon enum is 61)",
+                            field="IMAGE_WORD0.texformat",
+                        )
+                    if "expected_texformat" in ts and ts["expected_texformat"] is not None:
+                        exp_fmt = _as_int(ts["expected_texformat"], min_val=0, max_val=255)
+                        if exp_fmt is None or texformat != exp_fmt:
+                            ok = False
+                            _err(
+                                diags,
+                                "TEXSTATE_FORMAT_MISMATCH",
+                                f"IMAGE_WORD0 texformat={texformat} != expected {ts['expected_texformat']!r}",
+                                field="IMAGE_WORD0.texformat",
+                            )
                     if top_junk != 0:
                         ok = False
                         _err(
@@ -1803,18 +2210,72 @@ def validate_pds_texstate(spec: Dict[str, Any], diags: List[Diagnostic], checks:
                         ok = False
                         _err(diags, "TEXSTATE_ZERO_VA", "IMAGE_WORD1 texaddr is 0", field="IMAGE_WORD1.texaddr")
 
-                    smpcnt = (w2 >> 6) & 0x3
-                    checks["texstate_samples"] = 1 << smpcnt
-                    if "expected_samples" in ts and ts["expected_samples"] is not None:
-                        exp_s = _as_int(ts["expected_samples"], min_val=1)
-                        if exp_s is None or (1 << smpcnt) != exp_s:
+                    if textype == 5:  # BUFFER_LOOKUP
+                        buf_off = w2 & 0x7FFFFFFF
+                        buf_w_m1 = (w2 >> 31) & 0xFFFFFFFF
+                        if (w2 >> 63) != 0:
+                            ok = False
+                            _err(diags, "TEXSTATE_BUFFER_RSVD_BIT63", "BUFFER_IMAGE_WORD2 bit 63 is reserved and must be 0", field="BUFFER_IMAGE_WORD2")
+                        checks["texstate_buffer_offset"] = buf_off
+                        checks["texstate_buffer_width"] = buf_w_m1 + 1
+                    else:
+                        baselevel = w2 & 0xF
+                        twocomp_gamma = (w2 >> 4) & 0x3
+                        smpcnt = (w2 >> 6) & 0x3
+                        fmt_flags = (w2 >> 8) & 0x3
+                        num_mip_levels = (w2 >> 10) & 0xF
+                        checks["texstate_samples"] = 1 << smpcnt
+                        checks["texstate_num_mip_levels"] = num_mip_levels
+                        checks["texstate_fmt_flags"] = fmt_flags
+                        checks["texstate_baselevel"] = baselevel
+                        if twocomp_gamma == 2:
+                            ok = False
+                            _err(diags, "TEXSTATE_BAD_TWOCOMP_GAMMA", "IMAGE_WORD2.twocomp_gamma=2 is reserved (valid 0,1,3)", field="IMAGE_WORD2.twocomp_gamma")
+                        if "expected_num_mip_levels" in ts and ts["expected_num_mip_levels"] is not None:
+                            exp_m = _as_int(ts["expected_num_mip_levels"], min_val=0, max_val=15)
+                            if exp_m is None or num_mip_levels != exp_m:
+                                ok = False
+                                _err(
+                                    diags,
+                                    "TEXSTATE_MIP_LEVELS_MISMATCH",
+                                    f"IMAGE_WORD2.num_mip_levels={num_mip_levels} != expected {ts['expected_num_mip_levels']!r}",
+                                    field="IMAGE_WORD2.num_mip_levels",
+                                )
+                        if "expected_samples" in ts and ts["expected_samples"] is not None:
+                            exp_s = _as_int(ts["expected_samples"], min_val=1)
+                            if exp_s is None or (1 << smpcnt) != exp_s:
+                                ok = False
+                                _err(
+                                    diags,
+                                    "TEXSTATE_SMPCNT_MISMATCH",
+                                    f"IMAGE_WORD2.smpcnt[7:6] encodes {1 << smpcnt}x != expected {ts['expected_samples']!r}x",
+                                    field="IMAGE_WORD2.smpcnt",
+                                )
+                    if len(img) == 4:
+                        w3 = img[3]
+                        img_fbc = (w3 >> 49) & 0x3
+                        astc_flag = bool((w3 >> 48) & 1)
+                        checks["texstate_fbc_mode"] = img_fbc
+                        checks["texstate_astc"] = astc_flag
+                        if img_fbc != 0 and ((w1 >> 45) & 1) == 0 and not bool(ts.get("allow_direct_fbcdc", False)):
                             ok = False
                             _err(
                                 diags,
-                                "TEXSTATE_SMPCNT_MISMATCH",
-                                f"IMAGE_WORD2.smpcnt[7:6] encodes {1 << smpcnt}x != expected {ts['expected_samples']!r}x",
-                                field="IMAGE_WORD2.smpcnt",
+                                "TEXSTATE_FBCDC_NOT_INDIRECT",
+                                f"IMAGE_WORD3.fbc_mode={img_fbc} requires IMAGE_WORD1 bit 45 (VA[47]) indirect FBCDC encoding",
+                                field="IMAGE_WORD1.texaddr_top",
                             )
+                        if "fbcdc_desc" in ts and ts["fbcdc_desc"] is not None:
+                            if (
+                                validate_fbcdc_descriptor(
+                                    ts["fbcdc_desc"],
+                                    diags,
+                                    expected_tile_shape=img_fbc if img_fbc != 0 else None,
+                                    field_prefix="texstate.fbcdc_desc",
+                                )
+                                is None
+                            ):
+                                ok = False
 
             if "sampler_word1" not in ts or ts["sampler_word1"] is None:
                 ok = False
@@ -2241,6 +2702,7 @@ def validate_bundle(
                         checks,
                         handle_entries=dce_obj.get("handle_entries"),
                         draw_arg_descs=dce_obj.get("draw_arg_descs"),
+                        resident_desc=dce_obj.get("resident_desc"),
                         require_descriptors=True,
                         require_terminate=bool(dce_obj.get("require_terminate", True)),
                     )
