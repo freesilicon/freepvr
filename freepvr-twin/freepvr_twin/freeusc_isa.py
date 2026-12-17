@@ -93,6 +93,7 @@ class CtrlOp(IntEnum):
     BREAKPOINT = 5
     LIMM = 6
     OLCHK = 7
+    WOP = 8
     OP8 = 8
     MUTEX = 9
     NOP = 10
@@ -216,6 +217,56 @@ class AtomOp(IntEnum):
     AND = 8
     OR = 9
     XOR = 10
+
+
+class EmiOp(IntEnum):
+    ISP_FEEDBACK_OP0 = 0
+    ISP_FEEDBACK_OP1 = 1
+    ISP_FEEDBACK_CFB = 2
+    ISP_FEEDBACK_OP3 = 3
+    ISP_FEEDBACK_ATST = 4
+    ISP_FEEDBACK_OP5 = 5
+    ISP_FEEDBACK_DEPTH = 6
+    ISP_FEEDBACK_OP7 = 7
+    ISP_FEEDBACK_OP8 = 8
+    ISP_FEEDBACK_OP9 = 9
+    ISP_FEEDBACK_OP10 = 10
+    ISP_FEEDBACK_OP11 = 11
+    ISP_READ_DEPTH = 12
+    ISP_READ_STENCIL = 13
+    UVSW_WRITE = 14
+    UVSW_EMIT = 15
+    UVSW_ENDTASK = 16
+    UVSW_EMIT_ENDTASK = 17
+    UVSW_CUT = 18
+    UVSW_EMIT_CUT = 19
+    UVSW_WRITE_EMIT_ENDTASK = 20
+
+
+class TapDim(IntEnum):
+    DIM_2D = 2
+    DIM_2DA_OR_3D = 3
+    DIM_1D = 6
+    DIM_1DA = 7
+
+
+# Volcanic 3D Special Registers (SR) and PSB/SMP constants
+SR_PIX_X = 33
+SR_PIX_Y = 35
+SR_RENDER_TGT_ID = 37
+SR_VALID_MASK = 48
+SR_INPUT_COV_MASK = 49
+SR_OUTPUT_COV_MASK = 50
+
+SMP_SB_COEFFS = 1
+SMP_SB_NONE = 3
+SMP_SB_RAWDATA = 4
+SMP_VALID_SB_MODES = (SMP_SB_COEFFS, SMP_SB_NONE, SMP_SB_RAWDATA)
+
+PSB_WR_MODE_BLENDED = 0
+PSB_WR_MODE_DIRECT = 1
+PSB_WR_MODE_EMITPIX_INTERMEDIATE = 2
+PSB_WR_MODE_EMITPIX_FINAL = 3
 
 
 # Complete 128-entry Volcanic Special Constant (SC) hardware table (bank 8)
@@ -691,6 +742,18 @@ ITR_WIDX_BITS = ((1, 25), (1, 26), (1, 27), (1, 28), (1, 29))
 ITR_DST_BITS = ((0, 14), (0, 13), (0, 17), (0, 25), (1, 0), (1, 5), (1, 9), (1, 13), (1, 14))
 
 SMP_SH_RANGES: SlotRanges = ((Bank.SH, 0x000, 511), (Bank.NONE, 0x200, 0))
+SMP_BASE_RANGES: SlotRanges = (
+    (Bank.SH, 0x000, 511),
+    (Bank.TEMP, 0x200, 255),
+    (Bank.VI, 0x300, 127),
+    (Bank.SLOT, 0x380, 15),
+    (Bank.NONE, 0x3C0, 0),
+)
+SMP_TEMP_VI_RANGES: SlotRanges = (
+    (Bank.TEMP, 0x00, 255),
+    (Bank.VI, 0x00, 127),
+    (Bank.NONE, 0x00, 0),
+)
 SMP_LOD_RANGES: SlotRanges = ((Bank.SH, 0x000, 511), (Bank.SLOT, 0x200, 15), (Bank.NONE, 0x300, 0))
 SMP_CC_BITS = ((1, 28), (2, 8))
 SMP_SF_BITS = ((0, 28),)
@@ -699,11 +762,38 @@ SMP_FWAIT_BITS = ((0, 12), (0, 21))
 SMP_DMN_BITS = ((1, 22), (1, 23))
 SMP_LODM_BITS = ((1, 25), (0, 23))
 SMP_CHAN_BITS = ((0, 13), (0, 29))
-SMP_IMG_BITS = ((0, 20), (0, 11), (0, 7), (0, 9), (0, 27), (1, 7), (1, 18), (2, 0), (2, 5))
-SMP_SMP_BITS = ((0, 19), (0, 14), (0, 8), (0, 10), (0, 30), (1, 9), (1, 19), (2, 2), (2, 6))
+SMP_IMG_BITS = ((0, 20), (0, 11), (0, 7), (0, 9), (0, 27), (1, 7), (1, 18), (2, 0), (2, 5), (2, 17))
+SMP_SMP_BITS = ((0, 19), (0, 14), (0, 8), (0, 10), (0, 30), (1, 9), (1, 19), (2, 2), (2, 6), (2, 21))
 SMP_COORD_BITS = ((1, 2), (0, 16), (0, 18), (1, 1), (1, 16), (1, 29), (2, 11), (2, 29))
 SMP_DST_BITS = ((1, 0), (0, 22), (0, 26), (1, 4), (1, 17), (1, 26), (2, 10), (2, 22))
 SMP_LOD_BITS = ((1, 10), (1, 8), (1, 11), (1, 6), (1, 12), (1, 13), (1, 20), (2, 3), (0, 24), (0, 25))
+SMP_IMGOFF_BITS = ((2, 4), (2, 23), (2, 26), (2, 30))
+SMP_SMPOFF_BITS = ((2, 16), (2, 24), (2, 27))
+
+TAP_DST_RANGES: SlotRanges = ((Bank.TEMP, 0x000, 255), (Bank.VI, 0x100, 127))
+TAP_IMGOFF_RANGES: SlotRanges = (
+    (Bank.IMM, 0x000, 1023),
+    (Bank.TEMP, 0x400, 255),
+    (Bank.NONE, 0x500, 0),
+    (Bank.VI, 0x600, 127),
+)
+TAP_COORD_RANGES: SlotRanges = (
+    (Bank.TEMP, 0x000, 255),
+    (Bank.VI, 0x100, 127),
+    (Bank.NONE, 0x180, 0),
+)
+TAP_CC_BITS = ((1, 18), (1, 19))
+TAP_SF_BITS = ((0, 13), (1, 22))
+TAP_FSET_BITS = ((0, 11), (0, 9), (0, 20))
+TAP_FWAIT_BITS = ((0, 10), (0, 12))
+TAP_DIM_BITS = ((0, 17), (1, 2), (1, 21))
+TAP_DST_BITS = ((0, 26), (0, 28), (0, 23), (0, 25), (1, 4), (1, 14), (1, 8), (1, 20), (0, 14))
+TAP_IMG_BITS = ((0, 8), (0, 7), (0, 18), (0, 24), (1, 1), (1, 10), (1, 16), (1, 9), (1, 23), (1, 17))
+TAP_IMGOFF_BITS = (
+    (1, 24), (0, 30), (1, 6), (1, 11), (1, 12), (1, 15),
+    (1, 25), (1, 26), (1, 27), (1, 28), (1, 29),
+)
+TAP_COORD_BITS = ((0, 22), (0, 21), (0, 19), (0, 15), (0, 27), (1, 0), (1, 3), (1, 13), (0, 29))
 
 PSBWR_SRC0_BITS = ((0, 24), (0, 15), (0, 25), (1, 3), (1, 17), (1, 30), (2, 0), (2, 1), (2, 2), (2, 3))
 PSBWR_SRC1_BITS = ((2, 4), (2, 5), (1, 22), (2, 6), (2, 7), (2, 8), (2, 9), (2, 10), (1, 4), (1, 5))
@@ -755,8 +845,10 @@ class DecodedInst:
                 return f"CTRL.END fw={f['fence_wait']}"
             if f["op"] == CtrlOp.NOP:
                 return f"CTRL.NOP ({self.length}w) fw={f['fence_wait']}"
-            if f["op"] == CtrlOp.WGBARRIER:
-                return f"CTRL.WGBARRIER fw={f['fence_wait']}"
+            if f["op"] == CtrlOp.WOP:
+                return f"CTRL.WOP fw={f['fence_wait']}"
+            if f["op"] == CtrlOp.OLCHK:
+                return f"CTRL.OLCHK imm={f['imm']} fw={f['fence_wait']}"
             if f["op"] == CtrlOp.MUTEX:
                 return f"CTRL.MUTEX id={f['mutex_id']} {'LOCK' if f['flag_a'] else 'REL'}"
             return f"CTRL.{op} dst=sl{f['dst']} imm=0x{f['imm']:x} bcc={f['bcc']}"
@@ -796,13 +888,25 @@ class DecodedInst:
                 f"dst={f['dst']} bytes={f['burst_bytes']} fset={f['fence_set']}"
             )
         if fam == "EMI":
-            return f"EMI op={f['op']} s0={f['src0']} s1={f['src1']} d={f['dst']} cc={CC(f['cc']).name}"
+            opn = EmiOp(int(f["op"])).name if 0 <= int(f["op"]) <= 20 else str(f["op"])
+            return f"EMI.{opn} s0={f['src0']} s1={f['src1']} d={f['dst']} cc={CC(f['cc']).name}"
         if fam == "ITR":
             return f"ITR mode={f['itr_mode']} cnt={f['count']} cf={f['coeff_src']} d={f['dst']} cc={CC(f['cc']).name}"
         if fam == "SMP":
-            return f"SMP dmn={f['dmn']} lodm={f['lodm']} d={f['dst']} img={f['img_base']} smp={f['smp_base']} coord={f['coord']}"
+            return (
+                f"SMP dmn={f['dmn']} lodm={f['lodm']} sb={f['sbmode']} d={f['dst']} "
+                f"img={f['img_base']} smp={f['smp_base']} coord={f['coord']}"
+            )
+        if fam == "TAP":
+            return (
+                f"TAP dim={f['dim_flags']} d={f['dst']} img={f['img_base']} "
+                f"off={f['img_off']} coord={f['coord']} cc={CC(f['cc']).name}"
+            )
         if fam == "PSB_WR":
-            return f"PSB_WR pout={f['pout']} mode={f['wr_mode']} s0={f['src0']} s1={f['src1']} cc={CC(f['cc']).name}"
+            return (
+                f"PSB_WR pout={f['pout']} mode={f['wr_mode']} end={int(f['end_flag'])} "
+                f"s0={f['src0']} s1={f['src1']} cc={CC(f['cc']).name}"
+            )
         if fam == "PSB_RD":
             return f"PSB_RD pout={f['pout']} d={f['dst']} cc={CC(f['cc']).name}"
         if fam == "AP":
@@ -854,7 +958,7 @@ def decode_stream(words: Sequence[int]) -> Tuple[List[DecodedInst], List[str]]:
 def _decode_family(fam: str, w: List[int], pc: int, length: int) -> Dict[str, object]:
     if fam == "CTRL":
         op = (w[0] >> 6) & 0xF
-        if op > 13 or op == 8:
+        if op > 13:
             raise ValueError(f"invalid CTRL op={op}")
         bcc = ((w[1] >> 10) & 1) | (((w[0] >> 12) & 1) << 1) | (((w[1] >> 15) & 1) << 2)
         if bcc > 6:
@@ -1225,17 +1329,10 @@ def _decode_family(fam: str, w: List[int], pc: int, length: int) -> Dict[str, ob
         }
 
     if fam == "SMP":
-        img_raw = _vget(w, SMP_IMG_BITS) | (((w[2] >> 17) & 1) << 9)
-        smp_raw = _vget(w, SMP_SMP_BITS) | (((w[2] >> 21) & 1) << 9)
-        smp_img_ranges: SlotRanges = (
-            (Bank.SH, 0x000, 511),
-            (Bank.TEMP, 0x200, 255),
-            (Bank.VI, 0x300, 127),
-            (Bank.SLOT, 0x380, 15),
-            (Bank.NONE, 0x3C0, 0),
-        )
-        img_base = _slot_decode(smp_img_ranges, img_raw)
-        smp_base = _slot_decode(smp_img_ranges, smp_raw)
+        img_raw = _vget(w, SMP_IMG_BITS)
+        smp_raw = _vget(w, SMP_SMP_BITS)
+        img_base = _slot_decode(SMP_BASE_RANGES, img_raw)
+        smp_base = _slot_decode(SMP_BASE_RANGES, smp_raw)
         lod = _slot_decode(SMP_LOD_RANGES, _vget(w, SMP_LOD_BITS))
         if None in (img_base, smp_base, lod):
             raise ValueError("invalid SMP operand slot encoding")
@@ -1252,11 +1349,42 @@ def _decode_family(fam: str, w: List[int], pc: int, length: int) -> Dict[str, ob
             "lodm": _vget(w, SMP_LODM_BITS),
             "chan": _vget(w, SMP_CHAN_BITS),
             "sbmode": (w[2] >> 18) & 0x7,
+            "fcnorm": bool((w[1] >> 30) & 1),
+            "int_coords": bool((w[1] >> 27) & 1),
+            "wrt": bool((w[1] >> 3) & 1),
+            "nncoords": bool((w[2] >> 25) & 1),
+            "proj": bool((w[2] >> 14) & 1),
+            "pplod": bool((w[2] >> 12) & 1),
+            "array": bool((w[2] >> 1) & 1),
+            "lod_mode": (w[0] >> 24) & 0x3,
+            "lod_high": bool((w[0] >> 24) & 1),
             "img_base": img_base,
             "smp_base": smp_base,
             "coord": coord,
             "dst": dst,
             "lod": lod,
+            "img_off": tuple((w[wi] >> b) & 1 for wi, b in SMP_IMGOFF_BITS),
+            "smp_off": tuple((w[wi] >> b) & 1 for wi, b in SMP_SMPOFF_BITS),
+        }
+
+    if fam == "TAP":
+        dst = _slot_decode(TAP_DST_RANGES, _vget(w, TAP_DST_BITS))
+        img_base = _slot_decode(SMP_BASE_RANGES, _vget(w, TAP_IMG_BITS))
+        img_off = _slot_decode(TAP_IMGOFF_RANGES, _vget(w, TAP_IMGOFF_BITS))
+        coord = _slot_decode(TAP_COORD_RANGES, _vget(w, TAP_COORD_BITS))
+        if None in (dst, img_base, img_off, coord):
+            raise ValueError("invalid TAP operand slot encoding")
+        return {
+            "cc": _vget(w, TAP_CC_BITS),
+            "sf": SF_STD_DEC[_vget(w, TAP_SF_BITS)],
+            "fence_set": _vget(w, TAP_FSET_BITS),
+            "fence_wait": _vget(w, TAP_FWAIT_BITS),
+            "oob_pred_en": bool((w[1] >> 5) & 1),
+            "dim_flags": _vget(w, TAP_DIM_BITS),
+            "dst": dst,
+            "img_base": img_base,
+            "img_off": img_off,
+            "coord": coord,
         }
 
     if fam == "PSB_WR":
@@ -1308,7 +1436,7 @@ def _decode_family(fam: str, w: List[int], pc: int, length: int) -> Dict[str, ob
             "reinit": bool((w[0] >> 7) & 1),
         }
 
-    # Remaining families (TAP/RLOAD/RSTORE): framed cleanly
+    # Remaining families (RLOAD/RSTORE): framed cleanly
     return {"raw_w": tuple(w[:length])}
 
 
@@ -1609,6 +1737,395 @@ def encode_dma(
     _bit_set(w, 3, 26, cache_bypass)
     _bit_set(w, 3, 27, cache_coherent)
     return _pack_elide("DMA", w, 1)
+
+
+def encode_emi(
+    op: EmiOp,
+    *,
+    src0: Reg = REG_NONE,
+    src1: Reg = REG_NONE,
+    dst: Reg = REG_NONE,
+    cc: CC = CC.EXEC_MASK,
+    sf: int = 2,
+    fence_set: int = 0,
+    fence_wait: int = 0,
+    isp_flag: int = 0,
+    stream_id: int = 0,
+) -> List[int]:
+    """Encode an EMI instruction (UVSW vertex emit or ISP feedback/read)."""
+    op_i = int(op)
+    if op_i < 0 or op_i >= len(EMI_OP_TO_RAW):
+        raise ValueError(f"invalid EmiOp={op}")
+    # Silicon rule: UVSW_WRITE_EMIT_ENDTASK must execute under CC.EXEC_MASK.
+    if op_i == int(EmiOp.UVSW_WRITE_EMIT_ENDTASK) and int(cc) != int(CC.EXEC_MASK):
+        raise ValueError("UVSW_WRITE_EMIT_ENDTASK requires cc=CC.EXEC_MASK")
+    if sf not in (0, 1, 2):
+        raise ValueError(f"invalid sf={sf} (valid 0, 1, 2)")
+    w = [0x3A, 0, 0, 0]
+    _vput(w, EMI_CC_BITS, int(cc) & 3)
+    _vput(w, EMI_SF_BITS, SF_STD_ENC[sf])
+    _vput(w, EMI_FSET_BITS, fence_set & 0x7)
+    _vput(w, EMI_FWAIT_BITS, fence_wait & 0x3)
+    _vput(w, EMI_OP_BITS, EMI_OP_TO_RAW[op_i])
+    if op_i < int(EmiOp.ISP_READ_DEPTH):
+        _bit_set(w, 1, 8, bool(isp_flag & 1))
+    w[1] |= (stream_id & 0x3) << 22
+    _vput(w, EMI_SRC0_BITS, _slot_encode(EMI_SRC0_RANGES, src0))
+    _vput(w, EMI_SRC1_BITS, _slot_encode(EMI_SRC1_RANGES, src1))
+    _vput(w, EMI_DST_BITS, _slot_encode(DMA_ADDROFF_RANGES, dst))
+    return _pack_elide("EMI", w, 1)
+
+
+def encode_smp(
+    img_base: Reg,
+    smp_base: Reg,
+    coord: Reg,
+    dst: Reg,
+    *,
+    lod: Reg = REG_NONE,
+    dmn: int = 1,
+    lodm: int = 3,
+    chan: int = 0,
+    sbmode: int = SMP_SB_NONE,
+    fcnorm: bool = False,
+    int_coords: bool = False,
+    wrt: bool = False,
+    nncoords: bool = False,
+    proj: bool = False,
+    pplod: bool = False,
+    array: bool = False,
+    img_off: Sequence[int] = (0, 0, 0, 0),
+    smp_off: Sequence[int] = (0, 0, 0),
+    cc: CC = CC.ALWAYS,
+    sf: int = 1,
+    fence_set: int = 1,
+    fence_wait: int = 0,
+) -> List[int]:
+    """Encode a Volcanic SMP texture sample instruction."""
+    if dmn < 0 or dmn > 2:
+        raise ValueError(f"invalid SMP dmn={dmn} (Volcanic supports 0=1D, 1=2D, 2=3D)")
+    if lodm < 0 or lodm > 3:
+        raise ValueError(f"invalid SMP lodm={lodm} (valid 0..3)")
+    if sbmode not in SMP_VALID_SB_MODES:
+        raise ValueError(f"invalid SMP sbmode={sbmode} (valid {SMP_VALID_SB_MODES})")
+    if sf not in (0, 1, 2):
+        raise ValueError(f"invalid sf={sf}")
+    if len(img_off) != 4 or len(smp_off) != 3:
+        raise ValueError("img_off must have 4 elements and smp_off must have 3 elements")
+    if coord.bank not in (Bank.TEMP, Bank.VI, Bank.NONE) or dst.bank not in (Bank.TEMP, Bank.VI, Bank.NONE):
+        raise ValueError("SMP coord and dst must be TEMP, VI, or NONE")
+
+    w = [0x3E, 0, 0, 0]
+    _vput(w, SMP_CC_BITS, CC_SWAPPED_ENC[int(cc)])
+    _vput(w, SMP_SF_BITS, SF_STD_ENC[sf])
+    _vput(w, SMP_FSET_BITS, fence_set & 0x7)
+    _vput(w, SMP_FWAIT_BITS, fence_wait & 0x3)
+    _vput(w, SMP_DMN_BITS, dmn)
+    _vput(w, SMP_LODM_BITS, lodm)
+    _vput(w, SMP_CHAN_BITS, chan & 0x3)
+    w[2] |= (sbmode & 0x7) << 18
+    _bit_set(w, 1, 30, fcnorm)
+    _bit_set(w, 1, 27, int_coords)
+    _bit_set(w, 1, 3, wrt)
+    _bit_set(w, 2, 25, nncoords)
+    _bit_set(w, 2, 14, proj)
+    _bit_set(w, 2, 12, pplod)
+    _bit_set(w, 2, 1, array)
+    _vput(w, SMP_IMG_BITS, _slot_encode(SMP_BASE_RANGES, img_base))
+    _vput(w, SMP_SMP_BITS, _slot_encode(SMP_BASE_RANGES, smp_base))
+    _vput(w, SMP_DST_BITS, _slot_encode(SMP_TEMP_VI_RANGES, dst))
+    _vput(w, SMP_COORD_BITS, _slot_encode(SMP_TEMP_VI_RANGES, coord))
+    _vput(w, SMP_LOD_BITS, _slot_encode(SMP_LOD_RANGES, lod))
+    _bit_set(w, 2, 9, coord.bank == Bank.VI)
+    _bit_set(w, 2, 13, dst.bank == Bank.VI)
+    for (wi, b), bit_v in zip(SMP_IMGOFF_BITS, img_off):
+        _bit_set(w, wi, b, bool(bit_v))
+    for (wi, b), bit_v in zip(SMP_SMPOFF_BITS, smp_off):
+        _bit_set(w, wi, b, bool(bit_v))
+    return _pack_elide("SMP", w, 3)
+
+
+def encode_tap(
+    dst: Reg,
+    img_base: Reg,
+    img_off: Reg,
+    coord: Reg,
+    *,
+    oob_pred_en: bool = False,
+    dim_flags: int = int(TapDim.DIM_2D),
+    cc: CC = CC.ALWAYS,
+    sf: int = 2,
+    fence_set: int = 0,
+    fence_wait: int = 0,
+) -> List[int]:
+    """Encode a Volcanic TAP (0x3c) texture address calculation instruction."""
+    if sf not in (0, 1, 2):
+        raise ValueError(f"invalid sf={sf}")
+    if dim_flags not in (2, 3, 6, 7):
+        raise ValueError(f"invalid TAP dim_flags={dim_flags} (valid 2=2D, 3=2DA/3D, 6=1D, 7=1DA)")
+    w = [0x3C, 0, 0, 0]
+    _vput(w, TAP_CC_BITS, int(cc) & 3)
+    _vput(w, TAP_SF_BITS, SF_STD_ENC[sf])
+    _vput(w, TAP_FSET_BITS, fence_set & 0x7)
+    _vput(w, TAP_FWAIT_BITS, fence_wait & 0x3)
+    _bit_set(w, 1, 5, oob_pred_en)
+    _bit_set(w, 0, 17, bool(dim_flags & 1))
+    _bit_set(w, 1, 2, bool((dim_flags >> 1) & 1))
+    _bit_set(w, 1, 21, bool((dim_flags >> 2) & 1))
+    _vput(w, TAP_DST_BITS, _slot_encode(TAP_DST_RANGES, dst))
+    _vput(w, TAP_IMG_BITS, _slot_encode(SMP_BASE_RANGES, img_base))
+    _vput(w, TAP_IMGOFF_BITS, _slot_encode(TAP_IMGOFF_RANGES, img_off))
+    _vput(w, TAP_COORD_BITS, _slot_encode(TAP_COORD_RANGES, coord))
+    return _pack_elide("TAP", w, 1)
+
+
+def is_valid_psb_wr(
+    *,
+    pout: int,
+    wr_mode: int,
+    is_64bit: bool,
+    src0: Reg,
+    src1: Reg = REG_NONE,
+    fmt_src0: int = 2,
+    fmt_src1: int = 1,
+) -> Tuple[bool, Optional[str]]:
+    """Validate silicon constraints for ISA_PSB_WR (direct POUTWRITE / EMITPIX)."""
+    if pout < 0 or pout > 31:
+        return False, f"pout={pout} out of range 0..31"
+    if wr_mode < 0 or wr_mode > 3:
+        return False, f"wr_mode={wr_mode} out of range 0..3"
+    if fmt_src0 < 0 or fmt_src0 > 2 or fmt_src1 < 0 or fmt_src1 > 2:
+        return False, f"fmt_src0={fmt_src0}/fmt_src1={fmt_src1} out of range 0..2"
+    if is_64bit and (pout & 1) != 0:
+        return False, f"64-bit PSB_WR requires even pout index (got pout{pout})"
+    if wr_mode == PSB_WR_MODE_DIRECT and (
+        src0.bank in (Bank.SLOT, Bank.SC) or src1.bank in (Bank.SLOT, Bank.SC)
+    ):
+        return (
+            False,
+            "PSB_WR wr_mode=1 (direct POUTWRITE) forbids SLOT/SC sources on silicon; stage in TEMP",
+        )
+    return True, None
+
+
+def encode_psb_wr(
+    src0: Reg,
+    pout: int,
+    *,
+    src1: Reg = REG_NONE,
+    wr_mode: int = PSB_WR_MODE_DIRECT,
+    is_64bit: bool = False,
+    end_flag: bool = False,
+    emit_tile_done: bool = False,
+    fmt_src0: int = 2,
+    fmt_src1: int = 1,
+    write_mask: int = 2,
+    cc: CC = CC.ALWAYS,
+    sf: int = 1,
+    fence_set: int = 1,
+    fence_wait: int = 0,
+) -> List[int]:
+    """Encode a Volcanic PSB_WR (0x2a) pixel output / EMITPIX instruction."""
+    ok, err = is_valid_psb_wr(
+        pout=pout,
+        wr_mode=wr_mode,
+        is_64bit=is_64bit,
+        src0=src0,
+        src1=src1,
+        fmt_src0=fmt_src0,
+        fmt_src1=fmt_src1,
+    )
+    if not ok:
+        raise ValueError(err or "invalid PSB_WR")
+    if sf not in (0, 1, 2):
+        raise ValueError(f"invalid sf={sf}")
+    w = [0x2A, 0, 0, 0]
+    _vput(w, PSBWR_CC_BITS, int(cc) & 3)
+    _vput(w, PSBWR_SF_BITS, SF_STD_ENC[sf])
+    _vput(w, PSBWR_FSET_BITS, fence_set & 0x7)
+    _vput(w, PSBWR_FWAIT_BITS, fence_wait & 0x3)
+    _vput(w, PSBWR_MODE_BITS, wr_mode & 0x3)
+    _bit_set(w, 0, 20, is_64bit)
+    _bit_set(w, 0, 13, end_flag)
+    _bit_set(w, 1, 29, emit_tile_done)
+    _vput(w, PSBWR_FMT0_BITS, fmt_src0 & 0x3)
+    _vput(w, PSBWR_FMT1_BITS, fmt_src1 & 0x3)
+    _vput(w, PSBWR_WMASK_BITS, write_mask & 0x3)
+    _vput(w, PSBWR_SRC0_BITS, _slot_encode(EMI_SRC1_RANGES, src0))
+    _vput(w, PSBWR_SRC1_BITS, _slot_encode(DMA_AUX_RANGES, src1))
+    _vput(w, PSBWR_POUT_BITS, pout & 0x1F)
+    return _pack_elide("PSB_WR", w, 1)
+
+
+def encode_psb_rd(
+    dst: Reg,
+    pout: int,
+    *,
+    is_64bit: bool = False,
+    cc: CC = CC.EXEC_MASK,
+    sf: int = 1,
+    fence_set: int = 1,
+    fence_wait: int = 0,
+) -> List[int]:
+    """Encode a Volcanic PSB_RD (0x2c) pixel output readback instruction."""
+    if pout < 0 or pout > 31:
+        raise ValueError(f"pout={pout} out of range 0..31")
+    if is_64bit and (pout & 1) != 0:
+        raise ValueError(f"64-bit PSB_RD requires even pout index (got pout{pout})")
+    if sf not in (0, 1, 2):
+        raise ValueError(f"invalid sf={sf}")
+    w = [0x2C, 0, 0, 0]
+    w[0] |= (int(cc) & 0x3) << 21
+    _vput(w, PSBRD_SF_BITS, SF_STD_ENC[sf])
+    _vput(w, PSBRD_FSET_BITS, fence_set & 0x7)
+    _vput(w, PSBRD_FWAIT_BITS, fence_wait & 0x3)
+    _bit_set(w, 0, 10, is_64bit)
+    _vput(w, PSBRD_DST_BITS, _slot_encode(PSBRD_DST_RANGES, dst))
+    _vput(w, PSBRD_POUT_BITS, pout & 0x1F)
+    return _pack_elide("PSB_RD", w, 1)
+
+
+def validate_usc_3d_stream(
+    words: Sequence[int],
+    *,
+    require_end: bool = True,
+) -> Tuple[bool, List[str]]:
+    """
+    Validate silicon-verified Volcanic 3D USC sequencing and encoding constraints.
+
+    Checks:
+    - Stream frames and decodes cleanly (including CTRL.WOP, SMP, TAP, EMI, PSB_WR/RD).
+    - PSB_WR constraints: even pout on 64-bit, wr_mode=1 forbids SLOT/SC sources.
+    - SMP constraints: dmn in 0..2, sbmode in {1=COEFFS, 3=NONE, 4=RAWDATA}.
+    - TAP constraints: dim_flags in {2=2D, 3=2DA/3D, 6=1D, 7=1DA}.
+    - Fragment pixel-output/ISP-feedback must be preceded by CTRL.OLCHK.
+    - D0 fence (sf=1, fence_set=1) must drain before another PSB_WR sets D0 again.
+    - EOT shader EMITPIX (wr_mode=2/3) must be preceded by CTRL.WOP and end with wr_mode=3 (end_flag=True).
+    - Vertex shader UVSW must execute under CC.EXEC_MASK for WRITE_EMIT_ENDTASK and never write after ENDTASK.
+    """
+    insts, decode_errs = decode_stream(words)
+    errors = list(decode_errs)
+    if not insts and not errors:
+        errors.append("empty USC stream")
+
+    saw_olchk = False
+    saw_wop = False
+    saw_end = False
+    uvsw_ended = False
+    d0_pending = False
+    pending_emitpix_rt = False
+
+    for inst in insts:
+        fam = inst.family
+        f = inst.fields
+        pc = inst.pc
+
+        if fam == "CTRL":
+            op = int(f["op"])
+            if op == CtrlOp.OLCHK:
+                saw_olchk = True
+            elif op == CtrlOp.WOP:
+                saw_wop = True
+            elif op == CtrlOp.END:
+                saw_end = True
+            # Fence drain: CTRL.NOP / END / CTRL with fence_set or fence_wait clears pending D0 handoff
+            if int(f.get("fence_wait", 0)) & 1 or (op == CtrlOp.NOP and (int(f.get("fence_set", 0)) & 1)):
+                d0_pending = False
+            continue
+
+        if fam == "EMI":
+            op = int(f["op"])
+            if op in (
+                EmiOp.UVSW_WRITE,
+                EmiOp.UVSW_EMIT,
+                EmiOp.UVSW_ENDTASK,
+                EmiOp.UVSW_EMIT_ENDTASK,
+                EmiOp.UVSW_CUT,
+                EmiOp.UVSW_EMIT_CUT,
+                EmiOp.UVSW_WRITE_EMIT_ENDTASK,
+            ):
+                if uvsw_ended:
+                    errors.append(f"@{pc} (EMI): UVSW instruction after UVSW ENDTASK")
+                if op == EmiOp.UVSW_WRITE_EMIT_ENDTASK and int(f["cc"]) != int(CC.EXEC_MASK):
+                    errors.append(f"@{pc} (EMI): UVSW_WRITE_EMIT_ENDTASK requires CC.EXEC_MASK")
+                if op in (EmiOp.UVSW_ENDTASK, EmiOp.UVSW_EMIT_ENDTASK, EmiOp.UVSW_WRITE_EMIT_ENDTASK):
+                    uvsw_ended = True
+            elif op in (EmiOp.ISP_FEEDBACK_ATST, EmiOp.ISP_FEEDBACK_DEPTH, EmiOp.ISP_FEEDBACK_CFB):
+                if not saw_olchk:
+                    errors.append(f"@{pc} (EMI): ISP_FEEDBACK requires prior CTRL.OLCHK")
+            if int(f.get("fence_wait", 0)) & 1:
+                d0_pending = False
+            if int(f.get("sf", 2)) == 1 and (int(f.get("fence_set", 0)) & 1):
+                d0_pending = True
+
+        elif fam == "SMP":
+            if int(f["dmn"]) > 2:
+                errors.append(f"@{pc} (SMP): invalid dimension dmn={f['dmn']} > 2")
+            if int(f["sbmode"]) not in SMP_VALID_SB_MODES:
+                errors.append(f"@{pc} (SMP): invalid sbmode={f['sbmode']} (valid {SMP_VALID_SB_MODES})")
+            if int(f.get("fence_wait", 0)) & 1:
+                d0_pending = False
+
+        elif fam == "TAP":
+            if int(f["dim_flags"]) not in (2, 3, 6, 7):
+                errors.append(f"@{pc} (TAP): invalid dim_flags={f['dim_flags']}")
+            if int(f.get("fence_wait", 0)) & 1:
+                d0_pending = False
+
+        elif fam == "PSB_WR":
+            wr_mode = int(f["wr_mode"])
+            ok_psb, psb_err = is_valid_psb_wr(
+                pout=int(f["pout"]),
+                wr_mode=wr_mode,
+                is_64bit=bool(f["is_64bit"]),
+                src0=f["src0"],  # type: ignore[arg-type]
+                src1=f["src1"],  # type: ignore[arg-type]
+                fmt_src0=int(f["fmt_src0"]),
+                fmt_src1=int(f["fmt_src1"]),
+            )
+            if not ok_psb and psb_err:
+                errors.append(f"@{pc} (PSB_WR): {psb_err}")
+
+            if int(f.get("sf", 2)) == 1 and (int(f.get("fence_set", 0)) & 1):
+                if d0_pending:
+                    errors.append(
+                        f"@{pc} (PSB_WR): Desched-Fence D0 still pending from prior PSB_WR; drain D0 before re-arming"
+                    )
+                d0_pending = True
+            elif int(f.get("fence_wait", 0)) & 1:
+                d0_pending = False
+
+            if wr_mode == PSB_WR_MODE_DIRECT:
+                if not saw_olchk:
+                    errors.append(f"@{pc} (PSB_WR): wr_mode=1 direct POUTWRITE requires prior CTRL.OLCHK")
+            elif wr_mode == PSB_WR_MODE_EMITPIX_INTERMEDIATE:
+                if not saw_wop:
+                    errors.append(f"@{pc} (PSB_WR): EMITPIX wr_mode=2 requires prior CTRL.WOP")
+                if bool(f["end_flag"]):
+                    errors.append(f"@{pc} (PSB_WR): intermediate MRT EMITPIX wr_mode=2 must have end_flag=0")
+                pending_emitpix_rt = True
+            elif wr_mode == PSB_WR_MODE_EMITPIX_FINAL:
+                if not saw_wop:
+                    errors.append(f"@{pc} (PSB_WR): EMITPIX wr_mode=3 requires prior CTRL.WOP")
+                if not bool(f["end_flag"]) and not bool(f["emit_tile_done"]):
+                    errors.append(f"@{pc} (PSB_WR): final EMITPIX wr_mode=3 requires end_flag=1 or emit_tile_done=1")
+                pending_emitpix_rt = False
+
+        elif fam == "PSB_RD":
+            if bool(f["is_64bit"]) and (int(f["pout"]) & 1) != 0:
+                errors.append(f"@{pc} (PSB_RD): 64-bit PSB_RD requires even pout")
+            if int(f.get("sf", 2)) == 1 and (int(f.get("fence_set", 0)) & 1):
+                d0_pending = True
+        else:
+            if int(f.get("fence_wait", 0)) & 1:
+                d0_pending = False
+
+    if pending_emitpix_rt:
+        errors.append("EOT shader emitted intermediate MRT EMITPIX (wr_mode=2) without final wr_mode=3")
+    if require_end and insts and not saw_end:
+        errors.append("3D USC stream missing trailing CTRL.END")
+
+    return len(errors) == 0, errors
 
 
 def bytes_to_words(data: bytes) -> List[int]:

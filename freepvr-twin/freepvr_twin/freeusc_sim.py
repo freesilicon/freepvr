@@ -32,13 +32,25 @@ from .freeusc_isa import (
     CtrlOp,
     DecodedInst,
     DmaOp,
+    EmiOp,
     FopOp,
     IntAluMode,
     IntFmt,
     IntOp,
     IntResFmt,
+    PSB_WR_MODE_DIRECT,
+    PSB_WR_MODE_EMITPIX_FINAL,
+    PSB_WR_MODE_EMITPIX_INTERMEDIATE,
     Reg,
+    SMP_VALID_SB_MODES,
+    SR_INPUT_COV_MASK,
+    SR_OUTPUT_COV_MASK,
+    SR_PIX_X,
+    SR_PIX_Y,
+    SR_RENDER_TGT_ID,
+    SR_VALID_MASK,
     decode_stream,
+    is_valid_psb_wr,
 )
 from .reward import VOLCANIC_USC_DEFAULT_SRAM_LIMIT, Diagnostic, make_verdict
 
@@ -180,6 +192,8 @@ class VolcanicUSCState:
         sh_init: Optional[Dict[int, int]] = None,
         cs_init: Optional[Dict[int, int]] = None,
         vi_init: Optional[Dict[int, Sequence[int]]] = None,
+        sr_init: Optional[Dict[int, Sequence[int]]] = None,
+        pout_init: Optional[Dict[int, Sequence[int]]] = None,
         memory: Optional[GlobalMemory] = None,
     ) -> None:
         if not (1 <= num_lanes <= SUBGROUP_SIZE):
@@ -193,6 +207,7 @@ class VolcanicUSCState:
         self.vi: List[List[int]] = [[0] * num_lanes for _ in range(128)]
         self.sr: List[List[int]] = [[0] * num_lanes for _ in range(64)]
         self.pred: List[List[int]] = [[0] * num_lanes for _ in range(7)]
+        self.pout: List[List[int]] = [[0] * num_lanes for _ in range(32)]
         self.emc: List[int] = [0] * num_lanes
 
         # Uniform / shared register files
@@ -213,6 +228,12 @@ class VolcanicUSCState:
             self.sr[1][lane] = wg_y & U32_MASK
             self.sr[2][lane] = wg_z & U32_MASK
             self.sr[14][lane] = lane  # Volcanic sr14 = inst_num (0..127)
+            self.sr[SR_PIX_X][lane] = lane & 0xF
+            self.sr[SR_PIX_Y][lane] = (lane >> 4) & 0xF
+            self.sr[SR_RENDER_TGT_ID][lane] = 0
+            self.sr[SR_VALID_MASK][lane] = 1
+            self.sr[SR_INPUT_COV_MASK][lane] = 1
+            self.sr[SR_OUTPUT_COV_MASK][lane] = 1
             self.sr[56][lane] = lane  # local_addr_inst_num
             self.sr[58][lane] = 0     # cluster_num
 
@@ -226,14 +247,30 @@ class VolcanicUSCState:
             for k, vals in vi_init.items():
                 for lane in range(min(num_lanes, len(vals))):
                     self.vi[k][lane] = int(vals[lane]) & U32_MASK
+        if sr_init:
+            for k, vals in sr_init.items():
+                for lane in range(min(num_lanes, len(vals))):
+                    self.sr[k][lane] = int(vals[lane]) & U32_MASK
+        if pout_init:
+            for k, vals in pout_init.items():
+                for lane in range(min(num_lanes, len(vals))):
+                    self.pout[k][lane] = int(vals[lane]) & U32_MASK
 
-        # Track peak register usage for SRAM footprint accounting
+        # Track peak register usage and 3D stage outputs
         self.max_temp_used = 0
         self.max_sh_used = max(sh_init.keys(), default=-1) + 1 if sh_init else 0
         self.max_cs_used = 3
         self.fences_pending: set[int] = set()
         self.mutex_locked: set[int] = set()
         self.wg_barriers: int = 0
+        self.olchk_executed: bool = False
+        self.wop_executed: bool = False
+        self.uvsw_ended: bool = False
+        self.uvsw_vertices: List[Dict[int, List[int]]] = [{}]
+        self.isp_feedback: List[Dict[str, Any]] = []
+        self.eot_emits: List[Dict[str, Any]] = []
+        self.smp_trace: List[Dict[str, Any]] = []
+        self.tap_trace: List[Dict[str, Any]] = []
 
     def active_lanes(self, cc: int) -> List[int]:
         if cc == CC.ALWAYS:
@@ -270,6 +307,8 @@ class VolcanicUSCState:
             return self.cs[idx]
         if b == Bank.SR:
             return self.sr[idx][lane]
+        if b == Bank.POUT:
+            return self.pout[idx][lane]
         if b == Bank.EMC:
             return self.emc[lane]
         if b == Bank.IMM:
@@ -299,6 +338,8 @@ class VolcanicUSCState:
         elif b == Bank.CS:
             self.max_cs_used = max(self.max_cs_used, idx + 1)
             self.cs[idx] = v
+        elif b == Bank.POUT:
+            self.pout[idx][lane] = v
         elif b == Bank.EMC:
             self.emc[lane] = v
         elif b == Bank.BIT_PRED_DST:
@@ -511,7 +552,14 @@ def simulate_words(
                 cycle_cost += 4
 
             is_ctrl_end = fam == "CTRL" and int(f.get("op", -1)) == CtrlOp.END
-            if fam not in ("DMA", "CTRL_BP") and not is_ctrl_end:
+            is_ctrl_nop = fam == "CTRL" and int(f.get("op", -1)) == CtrlOp.NOP
+            is_desched_d0 = int(f.get("sf", 2)) == 1
+            if (
+                fam not in ("DMA", "CTRL_BP")
+                and not is_ctrl_end
+                and not is_ctrl_nop
+                and not is_desched_d0
+            ):
                 fset_non_dma = int(f.get("fence_set", 0))
                 if fset_non_dma:
                     state.fences_pending.add(fset_non_dma)
@@ -591,7 +639,15 @@ def simulate_words(
                         continue
                     idx += 1
                     continue
-                if op in (CtrlOp.OLCHK, CtrlOp.PHAS):
+                if op == CtrlOp.OLCHK:
+                    state.olchk_executed = True
+                    idx += 1
+                    continue
+                if op == CtrlOp.WOP:
+                    state.wop_executed = True
+                    idx += 1
+                    continue
+                if op == CtrlOp.PHAS:
                     idx += 1
                     continue
                 raise ValueError(f"Unsupported CTRL op={op} at @{inst.pc}")
@@ -1036,6 +1092,175 @@ def simulate_words(
                     for k in range(reg_cnt):
                         pending_reg_fences[(dst_reg.bank, dst_reg.index + k)] = fset
 
+                idx += 1
+                continue
+
+            elif fam == "EMI":
+                cycle_cost += 4
+                eop = int(f["op"])
+                cc = int(f["cc"])
+                lanes = state.active_lanes(cc)
+                if eop == EmiOp.UVSW_WRITE_EMIT_ENDTASK and cc != int(CC.EXEC_MASK):
+                    raise _SimFault(
+                        "USC_EMI_UVSW_BAD_CC",
+                        f"UVSW_WRITE_EMIT_ENDTASK requires CC.EXEC_MASK at @{inst.pc}",
+                        offset=inst.pc * 4,
+                    )
+                if eop in (
+                    EmiOp.UVSW_WRITE,
+                    EmiOp.UVSW_EMIT,
+                    EmiOp.UVSW_ENDTASK,
+                    EmiOp.UVSW_EMIT_ENDTASK,
+                    EmiOp.UVSW_CUT,
+                    EmiOp.UVSW_EMIT_CUT,
+                    EmiOp.UVSW_WRITE_EMIT_ENDTASK,
+                ):
+                    if state.uvsw_ended:
+                        raise _SimFault(
+                            "USC_UVSW_AFTER_ENDTASK",
+                            f"UVSW write/emit after UVSW ENDTASK at @{inst.pc}",
+                            offset=inst.pc * 4,
+                        )
+                    if eop in (EmiOp.UVSW_WRITE, EmiOp.UVSW_WRITE_EMIT_ENDTASK):
+                        src0_reg = f["src0"]
+                        src1_reg = f["src1"]
+                        assert isinstance(src0_reg, Reg) and isinstance(src1_reg, Reg)
+                        uvsw_slot = src0_reg.index
+                        slot_vals = [
+                            _read_reg(src1_reg, lane) if lane in lanes else 0
+                            for lane in range(state.num_lanes)
+                        ]
+                        state.uvsw_vertices[-1][uvsw_slot] = slot_vals
+                    if eop in (EmiOp.UVSW_EMIT, EmiOp.UVSW_EMIT_ENDTASK, EmiOp.UVSW_EMIT_CUT, EmiOp.UVSW_CUT):
+                        state.uvsw_vertices.append({})
+                    if eop in (EmiOp.UVSW_ENDTASK, EmiOp.UVSW_EMIT_ENDTASK, EmiOp.UVSW_WRITE_EMIT_ENDTASK):
+                        state.uvsw_ended = True
+                elif eop in (EmiOp.ISP_FEEDBACK_ATST, EmiOp.ISP_FEEDBACK_DEPTH, EmiOp.ISP_FEEDBACK_CFB):
+                    if not state.olchk_executed:
+                        raise _SimFault(
+                            "USC_ISP_FEEDBACK_NO_OLCHK",
+                            f"EMI ISP feedback before CTRL.OLCHK at @{inst.pc}",
+                            offset=inst.pc * 4,
+                        )
+                    state.isp_feedback.append({"op": EmiOp(eop).name, "pc": inst.pc, "lanes": len(lanes)})
+                elif eop in (EmiOp.ISP_READ_DEPTH, EmiOp.ISP_READ_STENCIL):
+                    dst_reg = f["dst"]
+                    assert isinstance(dst_reg, Reg)
+                    if dst_reg.bank != Bank.NONE:
+                        for lane in lanes:
+                            _write_reg(dst_reg, lane, 0x3F800000 if eop == EmiOp.ISP_READ_DEPTH else 0)
+                idx += 1
+                continue
+
+            elif fam == "SMP":
+                cycle_cost += 8
+                if int(f["dmn"]) > 2:
+                    raise _SimFault(
+                        "USC_SMP_BAD_DMN",
+                        f"SMP invalid dmn={f['dmn']} at @{inst.pc}",
+                        offset=inst.pc * 4,
+                    )
+                if int(f["sbmode"]) not in SMP_VALID_SB_MODES:
+                    raise _SimFault(
+                        "USC_SMP_BAD_SBMODE",
+                        f"SMP invalid sbmode={f['sbmode']} at @{inst.pc}",
+                        offset=inst.pc * 4,
+                    )
+                lanes = state.active_lanes(int(f["cc"]))
+                dst_reg = f["dst"]
+                assert isinstance(dst_reg, Reg)
+                if dst_reg.bank != Bank.NONE:
+                    for lane in lanes:
+                        _write_reg(dst_reg, lane, 0x3F800000, 0)
+                state.smp_trace.append({
+                    "pc": inst.pc,
+                    "dmn": int(f["dmn"]),
+                    "sbmode": int(f["sbmode"]),
+                    "wrt": bool(f.get("wrt", False)),
+                    "array": bool(f.get("array", False)),
+                })
+                idx += 1
+                continue
+
+            elif fam == "TAP":
+                cycle_cost += 4
+                if int(f["dim_flags"]) not in (2, 3, 6, 7):
+                    raise _SimFault(
+                        "USC_TAP_BAD_DIM",
+                        f"TAP invalid dim_flags={f['dim_flags']} at @{inst.pc}",
+                        offset=inst.pc * 4,
+                    )
+                lanes = state.active_lanes(int(f["cc"]))
+                dst_reg = f["dst"]
+                assert isinstance(dst_reg, Reg)
+                if dst_reg.bank != Bank.NONE:
+                    for lane in lanes:
+                        _write_reg(dst_reg, lane, 0)
+                state.tap_trace.append({"pc": inst.pc, "dim_flags": int(f["dim_flags"])})
+                idx += 1
+                continue
+
+            elif fam == "PSB_WR":
+                cycle_cost += 4
+                wr_mode = int(f["wr_mode"])
+                pout = int(f["pout"])
+                is_64 = bool(f["is_64bit"])
+                src0_reg = f["src0"]
+                src1_reg = f["src1"]
+                assert isinstance(src0_reg, Reg) and isinstance(src1_reg, Reg)
+                ok_psb, psb_err = is_valid_psb_wr(
+                    pout=pout,
+                    wr_mode=wr_mode,
+                    is_64bit=is_64,
+                    src0=src0_reg,
+                    src1=src1_reg,
+                    fmt_src0=int(f["fmt_src0"]),
+                    fmt_src1=int(f["fmt_src1"]),
+                )
+                if not ok_psb:
+                    raise _SimFault("USC_PSB_WR_INVALID", psb_err or "invalid PSB_WR", offset=inst.pc * 4)
+                if wr_mode == PSB_WR_MODE_DIRECT and not state.olchk_executed:
+                    raise _SimFault(
+                        "USC_PSB_WR_NO_OLCHK",
+                        f"PSB_WR wr_mode=1 direct POUTWRITE before CTRL.OLCHK at @{inst.pc}",
+                        offset=inst.pc * 4,
+                    )
+                if wr_mode in (PSB_WR_MODE_EMITPIX_INTERMEDIATE, PSB_WR_MODE_EMITPIX_FINAL) and not state.wop_executed:
+                    raise _SimFault(
+                        "USC_EMITPIX_NO_WOP",
+                        f"PSB_WR EMITPIX wr_mode={wr_mode} before CTRL.WOP at @{inst.pc}",
+                        offset=inst.pc * 4,
+                    )
+                lanes = state.active_lanes(int(f["cc"]))
+                if wr_mode in (0, PSB_WR_MODE_DIRECT):
+                    for lane in lanes:
+                        state.pout[pout][lane] = _read_reg(src0_reg, lane)
+                        if is_64 and src1_reg.bank != Bank.NONE:
+                            state.pout[pout + 1][lane] = _read_reg(src1_reg, lane)
+                else:
+                    state.eot_emits.append({
+                        "pc": inst.pc,
+                        "wr_mode": wr_mode,
+                        "end_flag": bool(f["end_flag"]),
+                        "emit_tile_done": bool(f["emit_tile_done"]),
+                        "state_word0": _read_reg(src0_reg, lanes[0]) if lanes else 0,
+                    })
+                idx += 1
+                continue
+
+            elif fam == "PSB_RD":
+                cycle_cost += 4
+                pout = int(f["pout"])
+                is_64 = bool(f["is_64bit"])
+                if is_64 and (pout & 1) != 0:
+                    raise _SimFault("USC_PSB_RD_ODD_POUT64", f"64-bit PSB_RD odd pout{pout}", offset=inst.pc * 4)
+                dst_reg = f["dst"]
+                assert isinstance(dst_reg, Reg)
+                lanes = state.active_lanes(int(f["cc"]))
+                for lane in lanes:
+                    _write_reg(dst_reg, lane, state.pout[pout][lane], 0)
+                    if is_64:
+                        _write_reg(dst_reg, lane, state.pout[pout + 1][lane], 1)
                 idx += 1
                 continue
 

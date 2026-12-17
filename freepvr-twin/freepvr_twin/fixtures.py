@@ -8,7 +8,7 @@ and Mesa Stage G3B (`iadd_sg` 276B & `fma32` 352B) binary test harnesses.
 from __future__ import annotations
 
 import struct
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
 from .freecs import (
     DCE_INDEXED_ARG_DESC,
@@ -31,22 +31,34 @@ from .freeusc_isa import (
     CondOp,
     CtrlOp,
     DmaOp,
+    EmiOp,
     FopOp,
     IntAluMode,
     IntFmt,
     IntOp,
     IntResFmt,
+    PSB_WR_MODE_DIRECT,
+    PSB_WR_MODE_EMITPIX_FINAL,
+    PSB_WR_MODE_EMITPIX_INTERMEDIATE,
     Reg,
     REG_NONE,
     REG_P0,
     REG_SC0,
+    SMP_SB_NONE,
+    SR_PIX_X,
+    SR_VALID_MASK,
+    TapDim,
     encode_bit06,
     encode_cond,
     encode_ctrl,
     encode_dma,
+    encode_emi,
     encode_fop,
     encode_int,
     encode_mov,
+    encode_psb_wr,
+    encode_smp,
+    encode_tap,
 )
 from .freeusc_sim import GlobalMemory, SUBGROUP_SIZE, VolcanicUSCState, evaluate_compute_shader
 
@@ -343,18 +355,18 @@ def build_valid_freecs_bundle() -> Dict[str, Any]:
     ppp_words[7] = (0 << 16) | 1023  # 10-bit 32K region clip Y
     ps_entry = [
         ((0x2000 >> 4) << 28) | (0x1000 >> 4),
-        (2 << 27) | (2 << 17) | (1 << 9) | 2,
+        (2 << 27) | (2 << 22) | (1 << 8) | 2,  # prim_pack_en=1, disable_tri_merge=0 (opaque), usc_unified=32dw
     ]
 
     # 5. PBE raw byte VA + REG_WORD0..2, ISP, ZLS v2
     pbe_va = 0x8000100005  # deliberately unaligned byte VA to prove shift=0!
     pbe_sw = [
         pbe_va & 0xFFFFFFFF,
-        (1 << 29) | (2 << 23) | (1 << 22) | ((pbe_va >> 32) & 0x1FFF) | (((pbe_va >> 47) & 1) << 13),
+        (2 << 23) | (1 << 22) | ((pbe_va >> 32) & 0x1FFF) | (((pbe_va >> 47) & 1) << 13),
         (1 << 2) | 0,
     ]
     pbe_rw = [
-        (2048 << 39) | (12 << 29) | (11 << 24) | (1 << 22) | (1 << 8) | (1 << 3),
+        (2048 << 39) | (12 << 29) | (11 << 24) | (1 << 22) | (1 << 8) | (1 << 5),
         (0 << 48) | (1079 << 32) | (0 << 16) | 2423,
         3 << 32,
     ]
@@ -405,7 +417,7 @@ def build_valid_freecs_bundle() -> Dict[str, Any]:
             "pixel_shader_table": {"base_addr": 0x8000500000, "entries": [ps_entry]},
         },
         "pbe": {"state_words": pbe_sw, "reg_words": pbe_rw, "expected_va": pbe_va},
-        "isp": {"isp_xtp_pipe_enable": 2, "isp_aa": 2, "te_aa": 5, "ppp_screen": (2423 << 16) | 1079},
+        "isp": {"isp_xtp_pipe_enable": 2, "isp_aa": 2, "te_aa": 5, "ppp_screen": (2423 << 16) | 1079, "isp_ctl": 2 << 16},
         "zls_v2": {"zls_words": zls_words},
         "pds": {
             "doutu_src0": doutu_src0,
@@ -435,3 +447,196 @@ def build_valid_freecs_bundle() -> Dict[str, Any]:
             "expected_page_pa": 0x88EFEA000,
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# Silicon-Verified Volcanic 3D USC Shader Builders (VS / FS / BGND / EOT)
+# ---------------------------------------------------------------------------
+
+
+def build_vs_uvsw_pass_shader() -> List[int]:
+    """Vertex shader staging vi0..3 to UVSW slots 0..3 and terminating via UVSW_WRITE_EMIT_ENDTASK."""
+    words: List[int] = []
+    for slot in range(3):
+        words += encode_emi(
+            EmiOp.UVSW_WRITE,
+            src0=Reg(Bank.IMM, slot),
+            src1=Reg(Bank.VI, slot),
+            dst=REG_NONE,
+            cc=CC.EXEC_MASK,
+            sf=2,
+        )
+    words += encode_emi(
+        EmiOp.UVSW_WRITE_EMIT_ENDTASK,
+        src0=Reg(Bank.IMM, 3),
+        src1=Reg(Bank.VI, 3),
+        dst=REG_NONE,
+        cc=CC.EXEC_MASK,
+        sf=1,
+        fence_set=1,
+        fence_wait=1,
+    )
+    words += encode_ctrl(CtrlOp.END, fence_wait=1)
+    return words
+
+
+def build_fs_smp_shader(
+    *,
+    dmn: int = 1,
+    sbmode: int = SMP_SB_NONE,
+    wrt: bool = False,
+    array: bool = False,
+    use_tap: bool = False,
+) -> List[int]:
+    """Fragment shader exercising SMP (and optional TAP for smp.wrt) + OLCHK + PSB_WR."""
+    words: List[int] = []
+    words += encode_smp(
+        Reg(Bank.SH, 0),
+        Reg(Bank.SH, 4),
+        Reg(Bank.VI, 0),
+        Reg(Bank.TEMP, 0),
+        dmn=dmn,
+        sbmode=sbmode,
+        wrt=wrt,
+        array=array,
+        nncoords=wrt,
+        int_coords=wrt,
+        cc=CC.ALWAYS,
+        sf=1,
+        fence_set=1,
+        fence_wait=0,
+    )
+    if use_tap:
+        words += encode_tap(
+            Reg(Bank.TEMP, 4),
+            Reg(Bank.SH, 0),
+            Reg(Bank.IMM, 0),
+            Reg(Bank.VI, 0),
+            oob_pred_en=True,
+            dim_flags=int(TapDim.DIM_2DA_OR_3D if array or dmn == 2 else (TapDim.DIM_1D if dmn == 0 else TapDim.DIM_2D)),
+        )
+    words += encode_ctrl(CtrlOp.OLCHK, imm=1)
+    words += encode_ctrl(CtrlOp.NOP, fence_set=1)  # Drain SMP D0 before PSB_WR sets D0
+    words += encode_psb_wr(
+        Reg(Bank.TEMP, 0),
+        0,
+        wr_mode=PSB_WR_MODE_DIRECT,
+        end_flag=True,
+        sf=1,
+        fence_set=1,
+        fence_wait=1,
+    )
+    words += encode_ctrl(CtrlOp.END, fence_wait=1)
+    return words
+
+
+def build_fs_atst_depth_savmsk_shader() -> List[int]:
+    """Fragment shader exercising SAVMSK (sr48/sr33) + OLCHK + ATST + DEPTH + PSB_WR."""
+    words: List[int] = []
+    words += encode_int(
+        IntOp.IADD,
+        Reg(Bank.TEMP, 0),
+        Reg(Bank.SR, SR_VALID_MASK),
+        Reg(Bank.SR, SR_PIX_X),
+        cc=CC.EXEC_MASK,
+    )
+    words += encode_ctrl(CtrlOp.OLCHK, imm=1)
+    words += encode_emi(
+        EmiOp.ISP_FEEDBACK_ATST,
+        src0=Reg(Bank.TEMP, 0),
+        src1=Reg(Bank.TEMP, 0),
+        dst=Reg(Bank.NONE, 0),
+        cc=CC.EXEC_MASK,
+        sf=2,
+    )
+    words += encode_emi(
+        EmiOp.ISP_FEEDBACK_DEPTH,
+        src0=Reg(Bank.TEMP, 0),
+        src1=Reg(Bank.TEMP, 0),
+        dst=Reg(Bank.NONE, 0),
+        cc=CC.EXEC_MASK,
+        sf=2,
+    )
+    words += encode_psb_wr(
+        Reg(Bank.TEMP, 0),
+        0,
+        wr_mode=PSB_WR_MODE_DIRECT,
+        end_flag=True,
+        sf=1,
+        fence_set=1,
+        fence_wait=0,
+    )
+    words += encode_ctrl(CtrlOp.END, fence_wait=1)
+    return words
+
+
+def build_bgnd_clear_mrt_shader(rt_packed_words: Sequence[Tuple[int, int]]) -> List[int]:
+    """
+    Build a silicon-verified multi-RT background clear shader matching Volcanic HW rules:
+    CTRL.LIMM (bcc=1) -> INT move sl0->r0 -> CTRL.OLCHK -> PSB_WR (wr_mode=1) -> CTRL.NOP (fs=1) -> CTRL.END.
+    `rt_packed_words` is a sequence of (pout_index, u32_word) pairs.
+    """
+    if not rt_packed_words:
+        raise ValueError("rt_packed_words must be non-empty")
+    words: List[int] = []
+    for idx, (pout_idx, val) in enumerate(rt_packed_words):
+        words += encode_ctrl(CtrlOp.LIMM, bcc=1, dst=0, imm=val, min_words=2)
+        words += encode_int(
+            IntOp.IADD,
+            Reg(Bank.TEMP, 0),
+            Reg(Bank.SLOT, 0),
+            REG_SC0,
+            REG_SC0,
+            src3=REG_SC0,
+            cc=CC.ALWAYS,
+        )
+        if idx == 0:
+            words += encode_ctrl(CtrlOp.OLCHK, imm=1)
+        is_last = idx + 1 == len(rt_packed_words)
+        words += encode_psb_wr(
+            Reg(Bank.TEMP, 0),
+            pout_idx,
+            wr_mode=PSB_WR_MODE_DIRECT,
+            end_flag=is_last,
+            fmt_src0=2,
+            fmt_src1=1,
+            write_mask=2,
+            cc=CC.ALWAYS,
+            sf=1,
+            fence_set=1,
+            fence_wait=1,
+        )
+        if not is_last:
+            words += encode_ctrl(CtrlOp.NOP, fence_set=1)
+    words += encode_ctrl(CtrlOp.END)
+    return words
+
+
+def build_eot_mrt_shader(rt_count: int = 2) -> List[int]:
+    """
+    Build a silicon-verified multi-RT EOT writeout shader:
+    CTRL.WOP -> wr_mode=2 intermediate MRT -> CTRL.NOP fs=1 D0 drain -> wr_mode=3 FREEP -> CTRL.END fw=1.
+    """
+    if rt_count < 1:
+        raise ValueError("rt_count must be >= 1")
+    words: List[int] = []
+    for idx in range(rt_count):
+        is_last = idx + 1 == rt_count
+        words += encode_ctrl(CtrlOp.WOP)
+        words += encode_psb_wr(
+            Reg(Bank.SLOT, 0),
+            0,
+            wr_mode=PSB_WR_MODE_EMITPIX_FINAL if is_last else PSB_WR_MODE_EMITPIX_INTERMEDIATE,
+            end_flag=is_last,
+            fmt_src0=2,
+            fmt_src1=2,
+            write_mask=1,
+            cc=CC.ALWAYS,
+            sf=1,
+            fence_set=1,
+            fence_wait=0,
+        )
+        if not is_last:
+            words += encode_ctrl(CtrlOp.NOP, fence_set=1)
+    words += encode_ctrl(CtrlOp.END, fence_wait=1)
+    return words

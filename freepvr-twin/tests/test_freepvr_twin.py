@@ -218,13 +218,13 @@ class TestFreeCSValidate(unittest.TestCase):
         b = copy.deepcopy(self.base)
         b["ppp"]["words"][0] |= (1 << 6) | (1 << 9)
         b["ppp"]["pixel_shader_table"]["base_addr"] = 0x8000500008
-        b["ppp"]["pixel_shader_table"]["entries"][0][1] &= ~(1 << 9)
+        b["ppp"]["pixel_shader_table"]["entries"][0][1] &= ~(1 << 8)
         v = validate_bundle(b, workload="neg-ppp")
         self.assertFalse(v["pass"])
         codes = {d["code"] for d in v["diagnostics"]}
         self.assertIn("PPP_ROGUE_INLINE_PDS_BIT", codes)
         self.assertIn("PPP_PSTBL_UNALIGNED", codes)
-        self.assertIn("PPP_PSTBL_VALID_BIT_CLEAR", codes)
+        self.assertIn("PPP_PSTBL_PRIM_PACK_CLEAR", codes)
 
     def test_catches_pbe_rogue_shift2_and_zls_bounds(self) -> None:
         b = copy.deepcopy(self.base)
