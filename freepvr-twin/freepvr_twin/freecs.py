@@ -89,22 +89,99 @@ TA_HEADER_TERMINATE_PROOF = 0x02000000
 
 VALID_TE_AA_MODES = frozenset({0, 1, 5, 7})
 VALID_PDS_DOUT_OPCODES = frozenset({0xF0000000, 0xF0000001, 0xF0000002, 0xF0000003, 0xF0000004})
+REQUIRED_BUNDLE_SECTIONS: Tuple[str, ...] = (
+    "fw_abi",
+    "cdm",
+    "dce",
+    "ppp",
+    "pbe",
+    "isp",
+    "zls_v2",
+    "pds",
+    "texstate",
+    "mmuv4",
+)
+REQUIRED_FWABI_FIELDS: Tuple[str, ...] = (
+    "cccb_hdr_size",
+    "cccb_ctl_size",
+    "cccb_stream",
+    "config_flags",
+    "hwperf_ctl_dma_addr",
+    "soft_reset",
+    "irq_os0_event_clear_offset",
+    "cmd_cdm",
+)
+REQUIRED_ISP_FIELDS: Tuple[str, ...] = ("isp_xtp_pipe_enable", "isp_aa", "te_aa", "ppp_screen")
+REQUIRED_PDS_FIELDS: Tuple[str, ...] = ("doutu_src0", "doutd_src0", "doutd_src1", "dout_insts")
+REQUIRED_MMUV4_FIELDS: Tuple[str, ...] = (
+    "gpu_dma_coherent",
+    "pt_sync_flushed",
+    "pc_base_pa",
+    "walk_va",
+    "pce",
+    "pde",
+    "pte",
+)
+
+
+def _is_int(val: Any) -> bool:
+    """Return True iff val is an int and NOT a bool."""
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _as_int(val: Any, *, min_val: Optional[int] = None, max_val: Optional[int] = None) -> Optional[int]:
+    """Return val as int if it is a strict integer within optional [min_val, max_val], else None."""
+    if not _is_int(val):
+        return None
+    if min_val is not None and val < min_val:
+        return None
+    if max_val is not None and val > max_val:
+        return None
+    return int(val)
+
+
+def _safe_word_list(
+    data: Any, *, width_bytes: int, max_val: int, type_label: str
+) -> Tuple[Optional[List[int]], Optional[str], Optional[str]]:
+    """Convert bytes/bytearray or list/tuple of strict unsigned ints into validated words."""
+    if isinstance(data, (bytes, bytearray)):
+        if len(data) % width_bytes != 0:
+            return None, "unaligned", f"byte stream length {len(data)} not a multiple of {width_bytes}"
+        fmt = "<{}I" if width_bytes == 4 else "<{}Q"
+        return list(struct.unpack(fmt.format(len(data) // width_bytes), data)), None, None
+    if not isinstance(data, (list, tuple)):
+        return None, "invalid", f"expected bytes or list/tuple of {type_label}, got {type(data).__name__}"
+    out: List[int] = []
+    for idx, item in enumerate(data):
+        v = _as_int(item, min_val=0, max_val=max_val)
+        if v is None:
+            return None, "invalid", f"invalid {type_label} element at index {idx}: {item!r}"
+        out.append(v)
+    return out, None, None
+
+
+def _safe_u32_list(data: Any) -> Tuple[Optional[List[int]], Optional[str], Optional[str]]:
+    """Safely decode bytes or list/tuple of strict 32-bit unsigned integers."""
+    return _safe_word_list(data, width_bytes=4, max_val=0xFFFFFFFF, type_label="u32")
+
+
+def _safe_u64_list(data: Any) -> Tuple[Optional[List[int]], Optional[str], Optional[str]]:
+    """Safely decode bytes or list/tuple of strict 64-bit unsigned integers."""
+    return _safe_word_list(data, width_bytes=8, max_val=0xFFFFFFFFFFFFFFFF, type_label="u64")
 
 
 def _to_u32_list(data: Any) -> List[int]:
-    if isinstance(data, (bytes, bytearray)):
-        if len(data) % 4 != 0:
-            raise ValueError(f"byte stream length {len(data)} not a multiple of 4")
-        return list(struct.unpack(f"<{len(data) // 4}I", data))
-    return [int(x) & 0xFFFFFFFF for x in data]
+    words, _kind, msg = _safe_u32_list(data)
+    if words is None:
+        raise ValueError(msg or "invalid u32 stream")
+    return words
 
 
 def _to_u64_list(data: Any) -> List[int]:
-    if isinstance(data, (bytes, bytearray)):
-        if len(data) % 8 != 0:
-            raise ValueError(f"byte stream length {len(data)} not a multiple of 8")
-        return list(struct.unpack(f"<{len(data) // 8}Q", data))
-    return [int(x) & 0xFFFFFFFFFFFFFFFF for x in data]
+    qwords, _kind, msg = _safe_u64_list(data)
+    if qwords is None:
+        raise ValueError(msg or "invalid u64 stream")
+    return qwords
 
 
 def _err(diags: List[Diagnostic], code: str, message: str, offset: Any = None, field: Optional[str] = None) -> None:
@@ -115,17 +192,51 @@ def _warn(diags: List[Diagnostic], code: str, message: str, offset: Any = None, 
     diags.append(Diagnostic(code=code, severity="warning", message=message, offset=offset, field=field))
 
 
+def _require_fields(
+    obj: Dict[str, Any],
+    fields: Sequence[str],
+    diags: List[Diagnostic],
+    *,
+    code: str,
+    prefix: str,
+) -> bool:
+    """Emit error diagnostics for any missing or None required fields; return True if all present."""
+    all_ok = True
+    for key in fields:
+        if key not in obj or obj[key] is None:
+            all_ok = False
+            _err(diags, code, f"{prefix} missing required field '{key}'", field=f"{prefix}.{key}")
+    return all_ok
+
+
 # ---------------------------------------------------------------------------
 # 1. FW-ABI / cCCB / Laguna SysData Validator
 # ---------------------------------------------------------------------------
 
-def validate_fw_abi(spec: Dict[str, Any], diags: List[Diagnostic], checks: Dict[str, Any]) -> None:
+def validate_fw_abi(spec: Any, diags: List[Diagnostic], checks: Dict[str, Any]) -> None:
     """Validate Laguna DDK 25.3 FW-ABI descriptors & cCCB framing."""
-    ok = True
+    if not isinstance(spec, dict):
+        _err(diags, "FWABI_INVALID_SECTION", f"fw_abi must be a dict, got {type(spec).__name__}", field="fw_abi")
+        checks["fw_abi_ok"] = False
+        return
+    if not spec:
+        _err(diags, "FWABI_EMPTY_SECTION", "fw_abi section is empty", field="fw_abi")
+        checks["fw_abi_ok"] = False
+        return
 
-    if "cccb_hdr_size" in spec:
-        hdr_sz = int(spec["cccb_hdr_size"])
-        if hdr_sz == ROGUE_CCCB_HDR_SIZE:
+    ok = _require_fields(spec, REQUIRED_FWABI_FIELDS, diags, code="FWABI_MISSING_FIELD", prefix="fw_abi")
+
+    if "cccb_hdr_size" in spec and spec["cccb_hdr_size"] is not None:
+        hdr_sz = _as_int(spec["cccb_hdr_size"], min_val=0)
+        if hdr_sz is None:
+            ok = False
+            _err(
+                diags,
+                "FWABI_CCCB_HDR_SIZE",
+                f"cCCB header size invalid: {spec['cccb_hdr_size']!r}",
+                field="cccb_hdr_size",
+            )
+        elif hdr_sz == ROGUE_CCCB_HDR_SIZE:
             ok = False
             _err(
                 diags,
@@ -142,9 +253,17 @@ def validate_fw_abi(spec: Dict[str, Any], diags: List[Diagnostic], checks: Dict[
                 field="cccb_hdr_size",
             )
 
-    if "cccb_ctl_size" in spec:
-        ctl_sz = int(spec["cccb_ctl_size"])
-        if ctl_sz == ROGUE_CCCB_CTL_SIZE:
+    if "cccb_ctl_size" in spec and spec["cccb_ctl_size"] is not None:
+        ctl_sz = _as_int(spec["cccb_ctl_size"], min_val=0)
+        if ctl_sz is None:
+            ok = False
+            _err(
+                diags,
+                "FWABI_CCCB_CTL_SIZE",
+                f"CCCB_CTL size invalid: {spec['cccb_ctl_size']!r}",
+                field="cccb_ctl_size",
+            )
+        elif ctl_sz == ROGUE_CCCB_CTL_SIZE:
             ok = False
             _err(
                 diags,
@@ -161,108 +280,172 @@ def validate_fw_abi(spec: Dict[str, Any], diags: List[Diagnostic], checks: Dict[
                 field="cccb_ctl_size",
             )
 
-    if "cccb_stream" in spec:
-        raw = spec["cccb_stream"]
-        if isinstance(raw, (list, tuple)):
-            raw = struct.pack(f"<{len(raw)}I", *[int(w) & 0xFFFFFFFF for w in raw])
-        elif isinstance(raw, str):
-            raw = bytes.fromhex(raw.replace(" ", ""))
-        buf_len = len(raw)
-        if buf_len < LAGUNA_CCCB_HDR_SIZE or (buf_len % 4) != 0:
-            ok = False
-            _err(diags, "FWABI_CCCB_TRUNCATED", f"cCCB stream length {buf_len}B invalid", offset=0)
+    if "cccb_stream" in spec and spec["cccb_stream"] is not None:
+        raw_in = spec["cccb_stream"]
+        raw: Optional[bytes] = None
+        if isinstance(raw_in, (bytes, bytearray)):
+            raw = bytes(raw_in)
+        elif isinstance(raw_in, (list, tuple)):
+            u32s, u_err, u_msg = _safe_u32_list(raw_in)
+            if u_err is not None or u32s is None:
+                ok = False
+                _err(diags, "FWABI_CCCB_INVALID", f"Invalid cccb_stream words: {u_msg}", offset=0, field="cccb_stream")
+            else:
+                raw = struct.pack(f"<{len(u32s)}I", *u32s)
+        elif isinstance(raw_in, str):
+            try:
+                raw = bytes.fromhex(raw_in.replace(" ", ""))
+            except ValueError as exc:
+                ok = False
+                _err(diags, "FWABI_CCCB_INVALID", f"Invalid hex in cccb_stream: {exc}", offset=0, field="cccb_stream")
         else:
-            off = 0
-            cmd_count = 0
-            valid_cmd_types = set(spec.get("valid_cmd_types", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 101, 102, 103]))
-            while off < buf_len:
-                if off + LAGUNA_CCCB_HDR_SIZE > buf_len:
+            ok = False
+            _err(
+                diags,
+                "FWABI_CCCB_INVALID",
+                f"cccb_stream must be bytes, hex str, or u32 list, got {type(raw_in).__name__}",
+                offset=0,
+                field="cccb_stream",
+            )
+
+        if raw is not None:
+            buf_len = len(raw)
+            if buf_len < LAGUNA_CCCB_HDR_SIZE or (buf_len % 4) != 0:
+                ok = False
+                _err(diags, "FWABI_CCCB_TRUNCATED", f"cCCB stream length {buf_len}B invalid", offset=0)
+            else:
+                off = 0
+                cmd_count = 0
+                raw_vct = spec.get("valid_cmd_types")
+                if raw_vct is None:
+                    valid_cmd_types = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 101, 102, 103}
+                elif isinstance(raw_vct, (list, tuple, set, frozenset)) and all(_is_int(x) for x in raw_vct):
+                    valid_cmd_types = set(raw_vct)
+                else:
                     ok = False
-                    _err(diags, "FWABI_CCCB_HDR_OOB", "Truncated 16B cCCB header at end of stream", offset=off)
-                    break
-                cmd_type, cmd_size, ext_ref, int_ref = struct.unpack_from("<IIII", raw, off)
-                if cmd_type == 0 or (cmd_type > 0xFFFF and cmd_type not in valid_cmd_types):
-                    ok = False
-                    _err(
-                        diags,
-                        "FWABI_CCCB_UNKNOWN_CMD",
-                        f"Unknown cCCB cmd_type=0x{cmd_type:08x} (possible 40B-vs-16B header shift)",
-                        offset=off,
-                        field="cmd_type",
-                    )
-                    break
-                if (cmd_size % 4) != 0:
-                    ok = False
-                    _err(diags, "FWABI_CCCB_SIZE_ALIGN", f"cmd_size={cmd_size} not 4B-aligned", offset=off, field="cmd_size")
-                    break
-                total = LAGUNA_CCCB_HDR_SIZE + cmd_size
-                if off + total > buf_len:
-                    ok = False
-                    _err(
-                        diags,
-                        "FWABI_CCCB_PAYLOAD_OOB",
-                        f"cmd_size={cmd_size} exceeds remaining cCCB stream ({buf_len - off - LAGUNA_CCCB_HDR_SIZE}B)",
-                        offset=off,
-                        field="cmd_size",
-                    )
-                    break
-                # Detect accidental 40-byte Rogue header: 24 zero bytes inserted before payload when caller passes expected_payload_offset
-                if spec.get("detect_rogue_40b_padding", True) and cmd_size >= 24:
-                    pad24 = raw[off + 16 : off + 40]
-                    if all(b == 0 for b in pad24) and cmd_size > 24 and spec.get("expect_nonzero_payload_head", False):
+                    _err(diags, "FWABI_CCCB_INVALID", "valid_cmd_types must be a collection of ints", field="valid_cmd_types")
+                    valid_cmd_types = set()
+                while off < buf_len:
+                    if off + LAGUNA_CCCB_HDR_SIZE > buf_len:
+                        ok = False
+                        _err(diags, "FWABI_CCCB_HDR_OOB", "Truncated 16B cCCB header at end of stream", offset=off)
+                        break
+                    cmd_type, cmd_size, ext_ref, int_ref = struct.unpack_from("<IIII", raw, off)
+                    if cmd_type == 0 or (cmd_type > 0xFFFF and cmd_type not in valid_cmd_types):
                         ok = False
                         _err(
                             diags,
-                            "FWABI_CCCB_ROGUE_40B_SHIFT",
-                            "24 zero padding bytes after 16B header indicate Rogue 40B cCCB header drift",
-                            offset=off + 16,
-                            field="work_est_kick_data",
+                            "FWABI_CCCB_UNKNOWN_CMD",
+                            f"Unknown cCCB cmd_type=0x{cmd_type:08x} (possible 40B-vs-16B header shift)",
+                            offset=off,
+                            field="cmd_type",
                         )
-                off += total
-                cmd_count += 1
-            checks["cccb_commands_parsed"] = cmd_count
+                        break
+                    if (cmd_size % 4) != 0:
+                        ok = False
+                        _err(diags, "FWABI_CCCB_SIZE_ALIGN", f"cmd_size={cmd_size} not 4B-aligned", offset=off, field="cmd_size")
+                        break
+                    total = LAGUNA_CCCB_HDR_SIZE + cmd_size
+                    if off + total > buf_len:
+                        ok = False
+                        _err(
+                            diags,
+                            "FWABI_CCCB_PAYLOAD_OOB",
+                            f"cmd_size={cmd_size} exceeds remaining cCCB stream ({buf_len - off - LAGUNA_CCCB_HDR_SIZE}B)",
+                            offset=off,
+                            field="cmd_size",
+                        )
+                        break
+                    # Detect accidental 40-byte Rogue header: 24 zero bytes inserted before payload when caller passes expected_payload_offset
+                    if spec.get("detect_rogue_40b_padding", True) and cmd_size >= 24:
+                        pad24 = raw[off + 16 : off + 40]
+                        if all(b == 0 for b in pad24) and cmd_size > 24 and spec.get("expect_nonzero_payload_head", False):
+                            ok = False
+                            _err(
+                                diags,
+                                "FWABI_CCCB_ROGUE_40B_SHIFT",
+                                "24 zero padding bytes after 16B header indicate Rogue 40B cCCB header drift",
+                                offset=off + 16,
+                                field="work_est_kick_data",
+                            )
+                    off += total
+                    cmd_count += 1
+                checks["cccb_commands_parsed"] = cmd_count
 
-    if "config_flags" in spec:
-        cf = int(spec["config_flags"]) & 0xFFFFFFFF
-        required_set = LAGUNA_INICFG_POW_RASCALDUST | LAGUNA_INICFG_FBCDC_V3_1_EN | LAGUNA_INICFG_PIPELINED_DM
-        missing = required_set & ~cf
-        if missing:
+    if "config_flags" in spec and spec["config_flags"] is not None:
+        cf = _as_int(spec["config_flags"], min_val=0, max_val=0xFFFFFFFF)
+        if cf is None:
             ok = False
-            names = []
-            if missing & LAGUNA_INICFG_POW_RASCALDUST:
-                names.append("POW_RASCALDUST(BIT4)")
-            if missing & LAGUNA_INICFG_FBCDC_V3_1_EN:
-                names.append("FBCDC_V3_1_EN(BIT6)")
-            if missing & LAGUNA_INICFG_PIPELINED_DM:
-                names.append("PIPELINED_DM(BIT10)")
             _err(
                 diags,
-                "FWABI_CONFIG_FLAGS_MISSING",
-                f"sysdata->config_flags=0x{cf:08x} missing {', '.join(names)} (expected 0x{LAGUNA_INICFG_DEFAULT:08x})",
+                "FWABI_CONFIG_FLAGS_INVALID",
+                f"sysdata->config_flags invalid u32: {spec['config_flags']!r}",
                 field="sysdata.config_flags",
             )
-        if cf & LAGUNA_INICFG_HWPERF_EN:
-            ok = False
-            _err(
-                diags,
-                "FWABI_HWPERF_EN_SET",
-                f"sysdata->config_flags=0x{cf:08x} sets HWPERF_EN(BIT2); must be clear (0x{LAGUNA_INICFG_DEFAULT:08x})",
-                field="sysdata.config_flags",
-            )
-        if cf != LAGUNA_INICFG_DEFAULT and not missing and not (cf & LAGUNA_INICFG_HWPERF_EN):
-            _warn(
-                diags,
-                "FWABI_CONFIG_FLAGS_NONDEFAULT",
-                f"sysdata->config_flags=0x{cf:08x} differs from shipping default 0x{LAGUNA_INICFG_DEFAULT:08x}",
-                field="sysdata.config_flags",
-            )
+        else:
+            required_set = LAGUNA_INICFG_POW_RASCALDUST | LAGUNA_INICFG_FBCDC_V3_1_EN | LAGUNA_INICFG_PIPELINED_DM
+            missing = required_set & ~cf
+            if missing:
+                ok = False
+                names = []
+                if missing & LAGUNA_INICFG_POW_RASCALDUST:
+                    names.append("POW_RASCALDUST(BIT4)")
+                if missing & LAGUNA_INICFG_FBCDC_V3_1_EN:
+                    names.append("FBCDC_V3_1_EN(BIT6)")
+                if missing & LAGUNA_INICFG_PIPELINED_DM:
+                    names.append("PIPELINED_DM(BIT10)")
+                _err(
+                    diags,
+                    "FWABI_CONFIG_FLAGS_MISSING",
+                    f"sysdata->config_flags=0x{cf:08x} missing {', '.join(names)} (expected 0x{LAGUNA_INICFG_DEFAULT:08x})",
+                    field="sysdata.config_flags",
+                )
+            if cf & LAGUNA_INICFG_HWPERF_EN:
+                ok = False
+                _err(
+                    diags,
+                    "FWABI_HWPERF_EN_SET",
+                    f"sysdata->config_flags=0x{cf:08x} sets HWPERF_EN(BIT2); must be clear (0x{LAGUNA_INICFG_DEFAULT:08x})",
+                    field="sysdata.config_flags",
+                )
+            if cf != LAGUNA_INICFG_DEFAULT and not missing and not (cf & LAGUNA_INICFG_HWPERF_EN):
+                _warn(
+                    diags,
+                    "FWABI_CONFIG_FLAGS_NONDEFAULT",
+                    f"sysdata->config_flags=0x{cf:08x} differs from shipping default 0x{LAGUNA_INICFG_DEFAULT:08x}",
+                    field="sysdata.config_flags",
+                )
 
-    if "hwperf_ctl_dma_addr" in spec:
+    if "hwperf_ctl_dma_addr" in spec and spec["hwperf_ctl_dma_addr"] is not None:
         dma = spec["hwperf_ctl_dma_addr"]
-        if isinstance(dma, dict):
-            dev_addr = int(dma.get("dev_addr", 0))
-            fw_addr = int(dma.get("fw_addr", 0))
-            if dev_addr == 0 or fw_addr == 0:
+        if not isinstance(dma, dict) or not dma:
+            ok = False
+            _err(
+                diags,
+                "FWABI_HWPERF_DMA_INVALID",
+                "hwperf_ctl_dma_addr must be a non-empty dict with dev_addr and fw_addr",
+                field="hwperf_rtcfg.hwperf_ctl_dma_addr",
+            )
+        elif "dev_addr" not in dma or dma["dev_addr"] is None or "fw_addr" not in dma or dma["fw_addr"] is None:
+            ok = False
+            _err(
+                diags,
+                "FWABI_HWPERF_DMA_INVALID",
+                "hwperf_ctl_dma_addr missing dev_addr or fw_addr",
+                field="hwperf_rtcfg.hwperf_ctl_dma_addr",
+            )
+        else:
+            dev_addr = _as_int(dma["dev_addr"], min_val=0)
+            fw_addr = _as_int(dma["fw_addr"], min_val=0)
+            if dev_addr is None or fw_addr is None:
+                ok = False
+                _err(
+                    diags,
+                    "FWABI_HWPERF_DMA_INVALID",
+                    f"hwperf_ctl_dma_addr has invalid field (dev_addr={dma['dev_addr']!r}, fw_addr={dma['fw_addr']!r})",
+                    field="hwperf_rtcfg.hwperf_ctl_dma_addr",
+                )
+            elif dev_addr == 0 or fw_addr == 0:
                 ok = False
                 _err(
                     diags,
@@ -270,31 +453,39 @@ def validate_fw_abi(spec: Dict[str, Any], diags: List[Diagnostic], checks: Dict[
                     f"hwperf_ctl_dma_addr has zero field (dev_addr=0x{dev_addr:x}, fw_addr=0x{fw_addr:x}); causes boot META DMA MMU fault",
                     field="hwperf_rtcfg.hwperf_ctl_dma_addr",
                 )
-        else:
-            if int(dma) == 0:
-                ok = False
-                _err(
-                    diags,
-                    "FWABI_HWPERF_DMA_ZERO",
-                    "hwperf_ctl_dma_addr is 0; causes boot META DMA MMU fault at VA=0x0",
-                    field="hwperf_rtcfg.hwperf_ctl_dma_addr",
-                )
 
-    if "soft_reset" in spec:
-        sr = int(spec["soft_reset"])
-        invalid_bits = sr & ~VOLCANIC_SOFT_RESET_MASKFULL
-        if invalid_bits:
+    if "soft_reset" in spec and spec["soft_reset"] is not None:
+        sr = _as_int(spec["soft_reset"], min_val=0, max_val=0xFFFFFFFFFFFFFFFF)
+        if sr is None:
             ok = False
             _err(
                 diags,
                 "CR_SOFT_RESET_INVALID_BITS",
-                f"RGX_CR_SOFT_RESET=0x{sr:016x} sets invalid bits 0x{invalid_bits:016x} outside MASKFULL 0x{VOLCANIC_SOFT_RESET_MASKFULL:016x}",
+                f"RGX_CR_SOFT_RESET invalid: {spec['soft_reset']!r}",
                 field="RGX_CR_SOFT_RESET",
             )
+        else:
+            invalid_bits = sr & ~VOLCANIC_SOFT_RESET_MASKFULL
+            if invalid_bits:
+                ok = False
+                _err(
+                    diags,
+                    "CR_SOFT_RESET_INVALID_BITS",
+                    f"RGX_CR_SOFT_RESET=0x{sr:016x} sets invalid bits 0x{invalid_bits:016x} outside MASKFULL 0x{VOLCANIC_SOFT_RESET_MASKFULL:016x}",
+                    field="RGX_CR_SOFT_RESET",
+                )
 
-    if "irq_os0_event_clear_offset" in spec:
-        irq_off = int(spec["irq_os0_event_clear_offset"])
-        if irq_off != VOLCANIC_IRQ_OS0_EVENT_CLEAR_OFFSET:
+    if "irq_os0_event_clear_offset" in spec and spec["irq_os0_event_clear_offset"] is not None:
+        irq_off = _as_int(spec["irq_os0_event_clear_offset"], min_val=0)
+        if irq_off is None:
+            ok = False
+            _err(
+                diags,
+                "CR_IRQ_CLEAR_OFFSET_MISMATCH",
+                f"IRQ_OS0_EVENT_CLEAR offset invalid: {spec['irq_os0_event_clear_offset']!r}",
+                field="IRQ_OS0_EVENT_CLEAR",
+            )
+        elif irq_off != VOLCANIC_IRQ_OS0_EVENT_CLEAR_OFFSET:
             ok = False
             _err(
                 diags,
@@ -303,68 +494,100 @@ def validate_fw_abi(spec: Dict[str, Any], diags: List[Diagnostic], checks: Dict[
                 field="IRQ_OS0_EVENT_CLEAR",
             )
 
-    if "cmd_cdm" in spec:
+    if "cmd_cdm" in spec and spec["cmd_cdm"] is not None:
         cmd_cdm = spec["cmd_cdm"]
-        if "size_bytes" in cmd_cdm:
-            sz = int(cmd_cdm["size_bytes"])
-            if sz != LAGUNA_CMDCDM_SIZE:
-                ok = False
-                _err(
-                    diags,
-                    "FWABI_CMDCDM_SIZE",
-                    f"CMDCDM payload size {sz} != {LAGUNA_CMDCDM_SIZE}B (136B with 16B Laguna cCCB header)",
-                    field="cmd_cdm.size_bytes",
-                )
-        cs_base = int(cmd_cdm.get("cdm_ctrl_stream_base", 0))
-        if cs_base == 0 or (cs_base & 0x3) != 0 or cs_base >= (1 << 40):
+        if not isinstance(cmd_cdm, dict) or not cmd_cdm:
             ok = False
-            _err(
-                diags,
-                "CMDCDM_CTRL_STREAM_BASE_INVALID",
-                f"cdm_ctrl_stream_base=0x{cs_base:x} must be non-zero 4B-aligned 40-bit GPU VA (CR 0x04e8)",
-                field="cmd_cdm.cdm_ctrl_stream_base",
-            )
-        ctx_base = int(cmd_cdm.get("cdm_context_state_base_addr", 0))
-        if ctx_base == 0 or (ctx_base & (VOLCANIC_CDM_CTX_STATE_ALIGN - 1)) != 0 or ctx_base >= (1 << 40):
-            ok = False
-            _err(
-                diags,
-                "CMDCDM_CTX_STATE_BASE_INVALID",
-                f"cdm_context_state_base_addr=0x{ctx_base:x} must be non-zero 128B-aligned 40-bit GPU VA (CR 0x0498)",
-                field="cmd_cdm.cdm_context_state_base_addr",
-            )
-        # CMDCDM + 0x20 (regs + 0x18 -> CR 0x0598/0x059c): Volcanic CDM Stack State Base (2048B, 256B-aligned).
-        # Leaving this 0 (Rogue non-UMQ cdm_cb_queue omission) faults hardware CDM(0x1b) at va=0x180!
-        stack_base = int(cmd_cdm.get("cdm_stack_state_base", cmd_cdm.get("cdm_cb_queue", 0)))
-        if stack_base == 0:
-            ok = False
-            _err(
-                diags,
-                "CMDCDM_STACK_STATE_BASE_ZERO",
-                "CMDCDM+0x20 (CR 0x0598 Volcanic CDM Stack State Base) is 0; hardware CDM(0x1b) faults at va=0x180 (non-zero 2048B, 256B-aligned GPU R/W scratchpad required)",
-                field="cmd_cdm.cdm_stack_state_base",
-            )
+            _err(diags, "FWABI_CMDCDM_INVALID", "cmd_cdm must be a non-empty dict", field="cmd_cdm")
         else:
-            if (stack_base & (VOLCANIC_CDM_STACK_STATE_ALIGN - 1)) != 0 or stack_base >= (1 << 40):
+            if not _require_fields(
+                cmd_cdm,
+                ("size_bytes", "cdm_ctrl_stream_base", "cdm_context_state_base_addr"),
+                diags,
+                code="FWABI_CMDCDM_MISSING_FIELD",
+                prefix="cmd_cdm",
+            ):
+                ok = False
+            if "size_bytes" in cmd_cdm and cmd_cdm["size_bytes"] is not None:
+                sz = _as_int(cmd_cdm["size_bytes"], min_val=0)
+                if sz is None or sz != LAGUNA_CMDCDM_SIZE:
+                    ok = False
+                    _err(
+                        diags,
+                        "FWABI_CMDCDM_SIZE",
+                        f"CMDCDM payload size {cmd_cdm['size_bytes']!r} != {LAGUNA_CMDCDM_SIZE}B (136B with 16B Laguna cCCB header)",
+                        field="cmd_cdm.size_bytes",
+                    )
+            if "cdm_ctrl_stream_base" in cmd_cdm and cmd_cdm["cdm_ctrl_stream_base"] is not None:
+                cs_base = _as_int(cmd_cdm["cdm_ctrl_stream_base"], min_val=0)
+                if cs_base is None or cs_base == 0 or (cs_base & 0x3) != 0 or cs_base >= (1 << 40):
+                    ok = False
+                    _err(
+                        diags,
+                        "CMDCDM_CTRL_STREAM_BASE_INVALID",
+                        f"cdm_ctrl_stream_base={cmd_cdm['cdm_ctrl_stream_base']!r} must be non-zero 4B-aligned 40-bit GPU VA (CR 0x04e8)",
+                        field="cmd_cdm.cdm_ctrl_stream_base",
+                    )
+            ctx_base_val: Optional[int] = None
+            if "cdm_context_state_base_addr" in cmd_cdm and cmd_cdm["cdm_context_state_base_addr"] is not None:
+                ctx_base = _as_int(cmd_cdm["cdm_context_state_base_addr"], min_val=0)
+                if ctx_base is None or ctx_base == 0 or (ctx_base & (VOLCANIC_CDM_CTX_STATE_ALIGN - 1)) != 0 or ctx_base >= (1 << 40):
+                    ok = False
+                    _err(
+                        diags,
+                        "CMDCDM_CTX_STATE_BASE_INVALID",
+                        f"cdm_context_state_base_addr={cmd_cdm['cdm_context_state_base_addr']!r} must be non-zero 128B-aligned 40-bit GPU VA (CR 0x0498)",
+                        field="cmd_cdm.cdm_context_state_base_addr",
+                    )
+                else:
+                    ctx_base_val = ctx_base
+            # CMDCDM + 0x20 (regs + 0x18 -> CR 0x0598/0x059c): Volcanic CDM Stack State Base (2048B, 256B-aligned).
+            # Leaving this 0 (Rogue non-UMQ cdm_cb_queue omission) faults hardware CDM(0x1b) at va=0x180!
+            raw_stack = cmd_cdm.get("cdm_stack_state_base")
+            if raw_stack is None:
+                raw_stack = cmd_cdm.get("cdm_cb_queue")
+            if raw_stack is None:
+                stack_base: Optional[int] = 0
+            else:
+                stack_base = _as_int(raw_stack, min_val=0)
+            if stack_base is None:
                 ok = False
                 _err(
                     diags,
                     "CMDCDM_STACK_STATE_UNALIGNED",
-                    f"cdm_stack_state_base=0x{stack_base:x} must be 256B-aligned 40-bit GPU VA (CR 0x0598)",
+                    f"cdm_stack_state_base={raw_stack!r} must be non-negative 256B-aligned 40-bit GPU VA (CR 0x0598)",
                     field="cmd_cdm.cdm_stack_state_base",
                 )
-            if ctx_base != 0:
-                ctx_end = ctx_base + VOLCANIC_CDM_CTX_STATE_SIZE
-                stack_end = stack_base + VOLCANIC_CDM_STACK_STATE_SIZE
-                if not (stack_end <= ctx_base or stack_base >= ctx_end):
+            elif stack_base == 0:
+                ok = False
+                _err(
+                    diags,
+                    "CMDCDM_STACK_STATE_BASE_ZERO",
+                    "CMDCDM+0x20 (CR 0x0598 Volcanic CDM Stack State Base) is 0; hardware CDM(0x1b) faults at va=0x180 (non-zero 2048B, 256B-aligned GPU R/W scratchpad required)",
+                    field="cmd_cdm.cdm_stack_state_base",
+                )
+                checks["cmd_cdm_stack_state_base"] = "0x0"
+            else:
+                if (stack_base & (VOLCANIC_CDM_STACK_STATE_ALIGN - 1)) != 0 or stack_base >= (1 << 40):
                     ok = False
                     _err(
                         diags,
-                        "CMDCDM_STACK_STATE_OVERLAPS_CTX_STATE",
-                        f"CDM Stack State [0x{stack_base:x}, 0x{stack_end:x}) overlaps 1024B CDM Context State [0x{ctx_base:x}, 0x{ctx_end:x})",
+                        "CMDCDM_STACK_STATE_UNALIGNED",
+                        f"cdm_stack_state_base=0x{stack_base:x} must be 256B-aligned 40-bit GPU VA (CR 0x0598)",
                         field="cmd_cdm.cdm_stack_state_base",
                     )
-        checks["cmd_cdm_stack_state_base"] = f"0x{stack_base:x}"
+                if ctx_base_val is not None:
+                    ctx_end = ctx_base_val + VOLCANIC_CDM_CTX_STATE_SIZE
+                    stack_end = stack_base + VOLCANIC_CDM_STACK_STATE_SIZE
+                    if not (stack_end <= ctx_base_val or stack_base >= ctx_end):
+                        ok = False
+                        _err(
+                            diags,
+                            "CMDCDM_STACK_STATE_OVERLAPS_CTX_STATE",
+                            f"CDM Stack State [0x{stack_base:x}, 0x{stack_end:x}) overlaps 1024B CDM Context State [0x{ctx_base_val:x}, 0x{ctx_end:x})",
+                            field="cmd_cdm.cdm_stack_state_base",
+                        )
+                checks["cmd_cdm_stack_state_base"] = f"0x{stack_base:x}"
 
     checks["fw_abi_ok"] = ok
 
@@ -389,10 +612,13 @@ def validate_cdm_stream(
     dealloc-fence-and-terminate block (0xD0000000 / 0xD8000000).
     """
     ok = True
-    try:
-        words = _to_u32_list(words_in)
-    except ValueError as exc:
-        _err(diags, "CDM_UNALIGNED_STREAM", str(exc), offset=0)
+    words, err_kind, err_msg = _safe_u32_list(words_in)
+    if err_kind == "unaligned":
+        _err(diags, "CDM_UNALIGNED_STREAM", err_msg or "unaligned CDM stream", offset=0)
+        checks["cdm_ok"] = False
+        return
+    if err_kind is not None or words is None:
+        _err(diags, "CDM_INVALID_STREAM", err_msg or "invalid CDM stream", offset=0)
         checks["cdm_ok"] = False
         return
 
@@ -591,75 +817,167 @@ def validate_dce_stream(
     *,
     handle_entries: Optional[Sequence[int]] = None,
     draw_arg_descs: Optional[Sequence[Dict[str, Any]]] = None,
+    require_descriptors: bool = False,
+    require_terminate: bool = True,
 ) -> None:
     """Validate Volcanic 64-bit QWORD DCE component stream, handle buffer, and draw-arg descriptors."""
     ok = True
 
-    if handle_entries is not None:
-        for idx, he in enumerate(handle_entries):
-            he = int(he) & 0xFFFFFFFFFFFFFFFF
-            qw_cnt = (he >> 32) & 0xFFFFFFFF
-            addr_shifted = he & 0xFFFFFFFF
-            dev_va = addr_shifted << 3
-            if qw_cnt == 0:
-                ok = False
-                _err(diags, "DCE_HANDLE_ZERO_COUNT", f"handle[{idx}] has qword_count=0", offset=idx * 8, field="qword_count")
-            if dev_va == 0 or dev_va >= DCE_HANDLE_VA_LIMIT:
-                ok = False
-                _err(
-                    diags,
-                    "DCE_HANDLE_VA_RANGE",
-                    f"handle[{idx}] stream_addr=0x{dev_va:x} outside (0, 32GiB) 35-bit VDM/DCE heap window",
-                    offset=idx * 8,
-                    field="stream_addr",
-                )
+    if handle_entries is None:
+        if require_descriptors:
+            ok = False
+            _err(diags, "DCE_MISSING_HANDLE_ENTRIES", "DCE bundle missing handle_entries", field="dce.handle_entries")
+    else:
+        if not isinstance(handle_entries, (list, tuple)) or len(handle_entries) == 0:
+            ok = False
+            _err(
+                diags,
+                "DCE_HANDLE_EMPTY",
+                "DCE handle_entries must be a non-empty list/tuple",
+                field="dce.handle_entries",
+            )
+        else:
+            for idx, he_raw in enumerate(handle_entries):
+                he = _as_int(he_raw, min_val=0, max_val=0xFFFFFFFFFFFFFFFF)
+                if he is None:
+                    ok = False
+                    _err(
+                        diags,
+                        "DCE_HANDLE_INVALID",
+                        f"handle[{idx}] invalid u64 entry: {he_raw!r}",
+                        offset=idx * 8,
+                        field="dce.handle_entries",
+                    )
+                    continue
+                qw_cnt = (he >> 32) & 0xFFFFFFFF
+                addr_shifted = he & 0xFFFFFFFF
+                dev_va = addr_shifted << 3
+                if qw_cnt == 0:
+                    ok = False
+                    _err(diags, "DCE_HANDLE_ZERO_COUNT", f"handle[{idx}] has qword_count=0", offset=idx * 8, field="qword_count")
+                if dev_va == 0 or dev_va >= DCE_HANDLE_VA_LIMIT:
+                    ok = False
+                    _err(
+                        diags,
+                        "DCE_HANDLE_VA_RANGE",
+                        f"handle[{idx}] stream_addr=0x{dev_va:x} outside (0, 32GiB) 35-bit VDM/DCE heap window",
+                        offset=idx * 8,
+                        field="stream_addr",
+                    )
 
+    arg_desc_by_addr: Dict[int, Dict[str, Any]] = {}
     if draw_arg_descs is not None:
-        for idx, desc in enumerate(draw_arg_descs):
-            indexed = bool(desc.get("indexed", False))
-            addr = int(desc.get("addr", 0))
-            size_bytes = int(desc.get("size_bytes", 36 if indexed else 16))
-            words = desc.get("arg_desc_qwords")
-            if (addr & 0x7) != 0:
-                ok = False
-                _err(diags, "DCE_ARG_DESC_UNALIGNED", f"draw_arg_desc[{idx}] addr=0x{addr:x} not 8B-aligned", field="arg_desc_addr")
-            expected_sz = 36 if indexed else 16
-            if size_bytes < expected_sz:
-                ok = False
-                _err(
-                    diags,
-                    "DCE_DRAW_DATA_SIZE",
-                    f"draw_arg_desc[{idx}] draw_data size {size_bytes}B < {expected_sz}B ({'indexed' if indexed else 'non-indexed'})",
-                    field="draw_data_size",
-                )
-            if words is not None:
-                qws = [int(x) & 0xFFFFFFFFFFFFFFFF for x in words]
-                if not indexed and qws != [DCE_NON_INDEXED_ARG_DESC]:
+        if not isinstance(draw_arg_descs, (list, tuple)) or len(draw_arg_descs) == 0:
+            ok = False
+            _err(
+                diags,
+                "DCE_DRAW_ARG_DESCS_EMPTY",
+                "DCE draw_arg_descs must be a non-empty list/tuple",
+                field="dce.draw_arg_descs",
+            )
+        else:
+            for idx, desc in enumerate(draw_arg_descs):
+                if not isinstance(desc, dict):
                     ok = False
-                    _err(
-                        diags,
-                        "DCE_NON_INDEXED_ARG_DESC_BAD",
-                        f"non-indexed arg_desc {[hex(x) for x in qws]} != [0x{DCE_NON_INDEXED_ARG_DESC:016x}]",
-                        field="arg_desc",
-                    )
-                if indexed and tuple(qws) != DCE_INDEXED_ARG_DESC:
+                    _err(diags, "DCE_ARG_DESC_INVALID", f"draw_arg_desc[{idx}] must be a dict", field="dce.draw_arg_descs")
+                    continue
+                indexed_raw = desc.get("indexed", False)
+                if not isinstance(indexed_raw, bool):
                     ok = False
-                    _err(
-                        diags,
-                        "DCE_INDEXED_ARG_DESC_BAD",
-                        f"indexed arg_desc {[hex(x) for x in qws]} != {[hex(x) for x in DCE_INDEXED_ARG_DESC]}",
-                        field="arg_desc",
-                    )
-            if indexed and "index_type" in desc:
-                it = int(desc["index_type"])
-                if it not in (0, 1, 2):
-                    ok = False
-                    _err(diags, "DCE_INDEX_TYPE_INVALID", f"indexed draw index_type={it} not in {{0(U16),1(U32),2(U8)}}", field="index_type")
+                    _err(diags, "DCE_ARG_DESC_INVALID", f"draw_arg_desc[{idx}].indexed must be a bool", field="dce.draw_arg_descs")
+                    continue
+                indexed = indexed_raw
 
-    try:
-        qwords = _to_u64_list(qwords_in)
-    except ValueError as exc:
-        _err(diags, "DCE_UNALIGNED_STREAM", str(exc), offset=0)
+                addr_raw = desc.get("addr")
+                addr: Optional[int] = None
+                if addr_raw is None:
+                    ok = False
+                    _err(diags, "DCE_ARG_DESC_ZERO_ADDR", f"draw_arg_desc[{idx}] missing addr", field="arg_desc_addr")
+                else:
+                    parsed_addr = _as_int(addr_raw, min_val=0)
+                    if parsed_addr is None or parsed_addr >= (1 << 40):
+                        ok = False
+                        _err(
+                            diags,
+                            "DCE_ARG_DESC_INVALID",
+                            f"draw_arg_desc[{idx}] addr={addr_raw!r} invalid 40-bit GPU VA",
+                            field="arg_desc_addr",
+                        )
+                    elif parsed_addr == 0:
+                        ok = False
+                        _err(diags, "DCE_ARG_DESC_ZERO_ADDR", f"draw_arg_desc[{idx}] addr is 0", field="arg_desc_addr")
+                    elif (parsed_addr & 0x7) != 0:
+                        ok = False
+                        _err(
+                            diags,
+                            "DCE_ARG_DESC_UNALIGNED",
+                            f"draw_arg_desc[{idx}] addr=0x{parsed_addr:x} not 8B-aligned",
+                            field="arg_desc_addr",
+                        )
+                    else:
+                        addr = parsed_addr
+
+                expected_sz = 36 if indexed else 16
+                size_raw = desc.get("size_bytes")
+                size_bytes = _as_int(size_raw, min_val=0) if size_raw is not None else None
+                if size_bytes is None or size_bytes < expected_sz:
+                    ok = False
+                    _err(
+                        diags,
+                        "DCE_DRAW_DATA_SIZE",
+                        f"draw_arg_desc[{idx}] draw_data size {size_raw!r} < {expected_sz}B ({'indexed' if indexed else 'non-indexed'})",
+                        field="draw_data_size",
+                    )
+
+                words_raw = desc.get("arg_desc_qwords")
+                if words_raw is None:
+                    ok = False
+                    _err(diags, "DCE_ARG_DESC_MISSING_WORDS", f"draw_arg_desc[{idx}] missing arg_desc_qwords", field="arg_desc")
+                else:
+                    qws, qw_err, _qw_msg = _safe_u64_list(words_raw)
+                    if qw_err is not None or qws is None or len(qws) == 0:
+                        ok = False
+                        _err(diags, "DCE_ARG_DESC_MISSING_WORDS", f"draw_arg_desc[{idx}] arg_desc_qwords empty or invalid", field="arg_desc")
+                    else:
+                        if not indexed and qws != [DCE_NON_INDEXED_ARG_DESC]:
+                            ok = False
+                            _err(
+                                diags,
+                                "DCE_NON_INDEXED_ARG_DESC_BAD",
+                                f"non-indexed arg_desc {[hex(x) for x in qws]} != [0x{DCE_NON_INDEXED_ARG_DESC:016x}]",
+                                field="arg_desc",
+                            )
+                        if indexed and tuple(qws) != DCE_INDEXED_ARG_DESC:
+                            ok = False
+                            _err(
+                                diags,
+                                "DCE_INDEXED_ARG_DESC_BAD",
+                                f"indexed arg_desc {[hex(x) for x in qws]} != {[hex(x) for x in DCE_INDEXED_ARG_DESC]}",
+                                field="arg_desc",
+                            )
+
+                if indexed:
+                    it_raw = desc.get("index_type")
+                    it = _as_int(it_raw) if it_raw is not None else None
+                    if it is None or it not in (0, 1, 2):
+                        ok = False
+                        _err(
+                            diags,
+                            "DCE_INDEX_TYPE_INVALID",
+                            f"indexed draw index_type={it_raw!r} not in {{0(U16),1(U32),2(U8)}}",
+                            field="index_type",
+                        )
+
+                if addr is not None:
+                    arg_desc_by_addr[addr] = {"indexed": indexed}
+
+    qwords, err_kind, err_msg = _safe_u64_list(qwords_in)
+    if err_kind == "unaligned":
+        _err(diags, "DCE_UNALIGNED_STREAM", err_msg or "unaligned DCE stream", offset=0)
+        checks["dce_ok"] = False
+        return
+    if err_kind is not None or qwords is None:
+        _err(diags, "DCE_INVALID_STREAM", err_msg or "invalid DCE stream", offset=0)
         checks["dce_ok"] = False
         return
 
@@ -671,6 +989,7 @@ def validate_dce_stream(
     i = 0
     pkt_count = 0
     has_terminate = False
+    draws: List[Tuple[int, int, int]] = []
 
     while i < len(qwords):
         qw0 = qwords[i]
@@ -769,6 +1088,7 @@ def validate_dce_stream(
             if draw_addr == 0:
                 ok = False
                 _err(diags, "DCE_DRAW_ZERO_DATA_ADDR", "draw_data_addr is 0", offset=off_bytes + 16, field="draw_data_addr")
+            draws.append((off_bytes, arg_addr, arg_cnt))
             i += needed
         elif op == 0x07:  # DCE_DEPTH_BIAS_UPDATE (2 QW)
             if i + 2 > len(qwords):
@@ -811,6 +1131,52 @@ def validate_dce_stream(
                 _err(diags, "DCE_BARRIER_NONZERO_RSVD", f"DCE_BARRIER reserved bits [55:0] non-zero (0x{qw0:016x})", offset=off_bytes)
             i += 1
         pkt_count += 1
+
+    if draws:
+        if draw_arg_descs is None:
+            if require_descriptors:
+                ok = False
+                _err(
+                    diags,
+                    "DCE_MISSING_DRAW_ARG_DESCS",
+                    "DCE stream contains draws but draw_arg_descs is missing",
+                    field="dce.draw_arg_descs",
+                )
+        elif isinstance(draw_arg_descs, (list, tuple)) and len(draw_arg_descs) > 0:
+            for d_off, arg_addr, arg_cnt in draws:
+                if arg_addr == 0:
+                    continue
+                matched = arg_desc_by_addr.get(arg_addr)
+                if matched is None:
+                    ok = False
+                    _err(
+                        diags,
+                        "DCE_DRAW_ARG_DESC_UNRESOLVED",
+                        f"DCE draw at +{d_off} arg_desc_addr=0x{arg_addr:x} does not match any entry in draw_arg_descs",
+                        offset=d_off + 8,
+                        field="arg_desc_addr",
+                    )
+                elif arg_cnt in (1, 2):
+                    expected_indexed = arg_cnt == 2
+                    if matched["indexed"] != expected_indexed:
+                        ok = False
+                        _err(
+                            diags,
+                            "DCE_DRAW_ARG_DESC_MODE_MISMATCH",
+                            f"DCE draw at +{d_off} arg_desc_count={arg_cnt} ({'indexed' if expected_indexed else 'non-indexed'}) "
+                            f"mismatches descriptor at 0x{arg_addr:x} (indexed={matched['indexed']})",
+                            offset=d_off + 8,
+                            field="arg_desc_count",
+                        )
+
+    if require_terminate and not has_terminate:
+        ok = False
+        _err(
+            diags,
+            "DCE_MISSING_TERMINATE",
+            "DCE stream missing PPP terminate packet (op=0x01, word_count=3)",
+            offset=len(qwords) * 8,
+        )
 
     checks["dce_ok"] = ok
     checks["dce_packets"] = pkt_count
@@ -870,13 +1236,17 @@ def validate_ppp_state(
     checks: Dict[str, Any],
     *,
     pixel_shader_table: Optional[Dict[str, Any]] = None,
+    require_descriptors: bool = False,
 ) -> None:
     """Validate Volcanic PPP_STATE buffer & optional 16B indirect Pixel Shader Table."""
     ok = True
-    try:
-        words = _to_u32_list(words_in)
-    except ValueError as exc:
-        _err(diags, "PPP_UNALIGNED_STREAM", str(exc), offset=0)
+    words, err_kind, err_msg = _safe_u32_list(words_in)
+    if err_kind == "unaligned":
+        _err(diags, "PPP_UNALIGNED_STREAM", err_msg or "unaligned PPP stream", offset=0)
+        checks["ppp_ok"] = False
+        return
+    if err_kind is not None or words is None:
+        _err(diags, "PPP_INVALID_STATE", err_msg or "invalid PPP state", offset=0)
         checks["ppp_ok"] = False
         return
 
@@ -902,6 +1272,7 @@ def validate_ppp_state(
         ok = False
         _err(diags, "PPP_HEADER_RESERVED_BITS", f"TA_STATE_HEADER=0x{hdr:08x} sets unknown bits 0x{unknown:08x}", offset=0, field="TA_STATE_HEADER")
 
+    shader_table_index: Optional[int] = None
     exp_dw = ppp_expected_dwords(hdr)
     if len(words) != exp_dw:
         ok = False
@@ -935,7 +1306,16 @@ def validate_ppp_state(
             cursor += 1
         if hdr & (1 << 7):
             pds_data = words[cursor]
-            if (pds_data & 0xF) != 0:
+            if pds_data == 0:
+                ok = False
+                _err(
+                    diags,
+                    "PPP_PDS_DATA_ZERO",
+                    "TA_STATE_PDS_DATA_ADDR is 0",
+                    offset=cursor * 4,
+                    field="pds_data_addr",
+                )
+            elif (pds_data & 0xF) != 0:
                 ok = False
                 _err(
                     diags,
@@ -951,6 +1331,7 @@ def validate_ppp_state(
             fh = (fsr >> 27) & 0x3
             fc0 = (fsr >> 24) & 0x7
             fc1 = (fsr >> 21) & 0x7
+            shader_table_index = fsr & 0x1FFFFF
             if fw > 2 or fh > 2:
                 ok = False
                 _err(diags, "PPP_FSR_SIZE_INVALID", f"FSR size log2 ({fw}, {fh}) > 2 (max 4px)", offset=cursor * 4, field="fsr_size")
@@ -967,9 +1348,41 @@ def validate_ppp_state(
                 _err(diags, "PPP_REGION_CLIP_INVERTED", f"region_clip ({left}..{right}, {top}..{bottom}) inverted", offset=cursor * 4)
             cursor += 2
 
-    if pixel_shader_table is not None:
-        base_va = int(pixel_shader_table.get("base_addr", 0))
-        if (base_va & 0xF) != 0:
+    if pixel_shader_table is None:
+        if require_descriptors and (hdr & (1 << 8)):
+            ok = False
+            _err(
+                diags,
+                "PPP_MISSING_PIXEL_SHADER_TABLE",
+                "PPP_STATE sets pres_pds_shader_table_fsr (bit 8) but pixel_shader_table is missing",
+                field="ppp.pixel_shader_table",
+            )
+    elif not isinstance(pixel_shader_table, dict):
+        ok = False
+        _err(
+            diags,
+            "PPP_PSTBL_INVALID",
+            f"pixel_shader_table must be a dict, got {type(pixel_shader_table).__name__}",
+            field="ppp.pixel_shader_table",
+        )
+    else:
+        base_raw = pixel_shader_table.get("base_addr")
+        base_va = _as_int(base_raw, min_val=0) if base_raw is not None else None
+        if base_raw is None:
+            ok = False
+            _err(diags, "PPP_PSTBL_ZERO_BASE", "Pixel Shader Table missing base_addr", field="pixel_shader_table.base_addr")
+        elif base_va is None or base_va >= (1 << 40):
+            ok = False
+            _err(
+                diags,
+                "PPP_PSTBL_INVALID",
+                f"Pixel Shader Table base_addr={base_raw!r} invalid 40-bit VA",
+                field="pixel_shader_table.base_addr",
+            )
+        elif base_va == 0:
+            ok = False
+            _err(diags, "PPP_PSTBL_ZERO_BASE", "Pixel Shader Table base_addr is 0", field="pixel_shader_table.base_addr")
+        elif (base_va & 0xF) != 0:
             ok = False
             _err(
                 diags,
@@ -977,21 +1390,42 @@ def validate_ppp_state(
                 f"Pixel Shader Table base_addr=0x{base_va:x} not 16B-aligned",
                 field="pixel_shader_table.base_addr",
             )
-        entries = pixel_shader_table.get("entries", [])
-        for idx, ent in enumerate(entries):
-            if len(ent) != 2:
-                ok = False
-                _err(diags, "PPP_PSTBL_ENTRY_LEN", f"PS table entry[{idx}] must be 2 QWORDs (16B)", offset=idx * 16)
-                continue
-            e0, e1 = int(ent[0]) & 0xFFFFFFFFFFFFFFFF, int(ent[1]) & 0xFFFFFFFFFFFFFFFF
-            if ((e1 >> 9) & 1) == 0:
+
+        entries = pixel_shader_table.get("entries")
+        if not isinstance(entries, (list, tuple)) or len(entries) == 0:
+            ok = False
+            _err(
+                diags,
+                "PPP_PSTBL_EMPTY",
+                "Pixel Shader Table entries must be a non-empty list/tuple",
+                field="pixel_shader_table.entries",
+            )
+        else:
+            for idx, ent in enumerate(entries):
+                ent_qws, ent_err, _ent_msg = (
+                    _safe_u64_list(ent) if isinstance(ent, (list, tuple)) else (None, "invalid", "not a sequence")
+                )
+                if ent_err is not None or ent_qws is None or len(ent_qws) != 2:
+                    ok = False
+                    _err(diags, "PPP_PSTBL_ENTRY_LEN", f"PS table entry[{idx}] must be 2 QWORDs (16B)", offset=idx * 16)
+                    continue
+                _e0, e1 = ent_qws[0], ent_qws[1]
+                if ((e1 >> 9) & 1) == 0:
+                    ok = False
+                    _err(
+                        diags,
+                        "PPP_PSTBL_VALID_BIT_CLEAR",
+                        f"PS table entry[{idx}] entry_valid_flag (bit 9) is 0",
+                        offset=idx * 16 + 8,
+                        field="entry_valid_flag",
+                    )
+            if shader_table_index is not None and shader_table_index >= len(entries):
                 ok = False
                 _err(
                     diags,
-                    "PPP_PSTBL_VALID_BIT_CLEAR",
-                    f"PS table entry[{idx}] entry_valid_flag (bit 9) is 0",
-                    offset=idx * 16 + 8,
-                    field="entry_valid_flag",
+                    "PPP_PSTBL_INDEX_OOB",
+                    f"shader_table_index={shader_table_index} >= len(entries)={len(entries)}",
+                    field="shader_table_index",
                 )
 
     checks["ppp_ok"] = ok
@@ -1006,114 +1440,172 @@ def validate_ppp_state(
 def validate_pbe_isp_zls(spec: Dict[str, Any], diags: List[Diagnostic], checks: Dict[str, Any]) -> None:
     """Validate Volcanic PBE STATE_WORD0..2 + REG_WORD0..2, ISP_CTL, and ZLS v2."""
     ok = True
+    if not isinstance(spec, dict):
+        checks["pbe_isp_zls_ok"] = False
+        return
 
     if "pbe" in spec:
         pbe = spec["pbe"]
-        sw = _to_u32_list(pbe.get("state_words", []))
-        rw = _to_u64_list(pbe.get("reg_words", []))
-        if len(sw) != 3:
+        if not isinstance(pbe, dict) or not pbe:
             ok = False
-            _err(diags, "PBE_STATE_WORDS_LEN", f"PBE requires 3 state words, got {len(sw)}", field="pbe.state_words")
+            _err(diags, "PBE_INVALID_SECTION", "pbe must be a non-empty dict", field="pbe")
         else:
-            sw0, sw1, sw2 = sw
-            emptytile = bool((sw1 >> 14) & 1)
-            va = sw0 | ((sw1 & 0x1FFF) << 32) | (((sw1 >> 13) & 1) << 47)
-            if "expected_va" in pbe:
-                exp_va = int(pbe["expected_va"])
-                if va == (exp_va >> 2) and exp_va != 0:
-                    ok = False
-                    _err(
-                        diags,
-                        "PBE_ROGUE_SHIFT2_VA",
-                        f"PBE STATE_WORD0..1 VA=0x{va:x} equals expected_va>>2 (0x{exp_va:x}>>2); Volcanic PBE uses raw byte VA (shift=0)",
-                        field="PBESTATE_STATE_WORD0",
-                    )
-                elif va != exp_va:
-                    ok = False
-                    _err(diags, "PBE_VA_MISMATCH", f"PBE VA=0x{va:x} != expected 0x{exp_va:x}", field="PBESTATE_STATE_WORD0")
-            if emptytile and (sw0 != 0 or sw2 != 0):
+            sw_raw = pbe.get("state_words")
+            if sw_raw is None:
                 ok = False
-                _err(diags, "PBE_EMPTYTILE_NONZERO", "PBE emptytile=1 requires STATE_WORD0=0 and STATE_WORD2=0", field="emptytile")
-            if not emptytile and va == 0 and "expected_va" not in pbe:
-                ok = False
-                _err(diags, "PBE_ZERO_VA", "Non-empty PBE emit has zero surface VA", field="PBESTATE_STATE_WORD0")
-            if (sw2 >> 6) != 0:
-                _warn(diags, "PBE_SW2_EXTRA_BITS", f"STATE_WORD2 has bits above [5:0] set (0x{sw2:08x})", field="PBESTATE_STATE_WORD2")
-
-        if rw:
-            if len(rw) != 3:
-                ok = False
-                _err(diags, "PBE_REG_WORDS_LEN", f"PBE requires 3 64-bit reg words, got {len(rw)}", field="pbe.reg_words")
+                _err(diags, "PBE_STATE_WORDS_LEN", "PBE requires 3 state words (missing state_words)", field="pbe.state_words")
             else:
-                rw0, rw1, _rw2 = rw
-                sx = (rw0 >> 24) & 0x1F
-                sy = (rw0 >> 29) & 0x1F
-                sz = (rw0 >> 34) & 0x1F
-                if sx > 15 or sy > 15 or sz > 15:
+                sw, sw_err, sw_msg = _safe_u32_list(sw_raw)
+                if sw_err is not None or sw is None:
                     ok = False
-                    _err(diags, "PBE_LOG2_DIM_OOB", f"PBE log2 dims ({sx},{sy},{sz}) exceed 15 (32K)", field="PBESTATE_REG_WORD0")
-                min_x = (rw1 >> 48) & 0xFFFF
-                max_x = (rw1 >> 32) & 0xFFFF
-                min_y = (rw1 >> 16) & 0xFFFF
-                max_y = rw1 & 0xFFFF
-                if min_x > max_x or min_y > max_y or max_x >= 32768 or max_y >= 32768:
+                    _err(diags, "PBE_STATE_WORDS_LEN", f"PBE state_words invalid: {sw_msg}", field="pbe.state_words")
+                elif len(sw) != 3:
                     ok = False
-                    _err(
-                        diags,
-                        "PBE_CLIP_BOUNDS",
-                        f"PBE clip ({min_x}..{max_x}, {min_y}..{max_y}) invalid or >= 32768",
-                        field="PBESTATE_REG_WORD1",
-                    )
+                    _err(diags, "PBE_STATE_WORDS_LEN", f"PBE requires 3 state words, got {len(sw)}", field="pbe.state_words")
+                else:
+                    sw0, sw1, sw2 = sw
+                    emptytile = bool((sw1 >> 14) & 1)
+                    va = sw0 | ((sw1 & 0x1FFF) << 32) | (((sw1 >> 13) & 1) << 47)
+                    if "expected_va" in pbe and pbe["expected_va"] is not None:
+                        exp_va = _as_int(pbe["expected_va"], min_val=0)
+                        if exp_va is None:
+                            ok = False
+                            _err(diags, "PBE_VA_MISMATCH", f"PBE expected_va invalid: {pbe['expected_va']!r}", field="PBESTATE_STATE_WORD0")
+                        elif va == (exp_va >> 2) and exp_va != 0:
+                            ok = False
+                            _err(
+                                diags,
+                                "PBE_ROGUE_SHIFT2_VA",
+                                f"PBE STATE_WORD0..1 VA=0x{va:x} equals expected_va>>2 (0x{exp_va:x}>>2); Volcanic PBE uses raw byte VA (shift=0)",
+                                field="PBESTATE_STATE_WORD0",
+                            )
+                        elif va != exp_va:
+                            ok = False
+                            _err(diags, "PBE_VA_MISMATCH", f"PBE VA=0x{va:x} != expected 0x{exp_va:x}", field="PBESTATE_STATE_WORD0")
+                    if emptytile and (sw0 != 0 or sw2 != 0):
+                        ok = False
+                        _err(diags, "PBE_EMPTYTILE_NONZERO", "PBE emptytile=1 requires STATE_WORD0=0 and STATE_WORD2=0", field="emptytile")
+                    if not emptytile and va == 0 and pbe.get("expected_va") is None:
+                        ok = False
+                        _err(diags, "PBE_ZERO_VA", "Non-empty PBE emit has zero surface VA", field="PBESTATE_STATE_WORD0")
+                    if (sw2 >> 6) != 0:
+                        _warn(diags, "PBE_SW2_EXTRA_BITS", f"STATE_WORD2 has bits above [5:0] set (0x{sw2:08x})", field="PBESTATE_STATE_WORD2")
+
+            rw_raw = pbe.get("reg_words")
+            if rw_raw is None:
+                ok = False
+                _err(diags, "PBE_REG_WORDS_LEN", "PBE requires 3 64-bit reg words (missing reg_words)", field="pbe.reg_words")
+            else:
+                rw, rw_err, rw_msg = _safe_u64_list(rw_raw)
+                if rw_err is not None or rw is None:
+                    ok = False
+                    _err(diags, "PBE_REG_WORDS_LEN", f"PBE reg_words invalid: {rw_msg}", field="pbe.reg_words")
+                elif len(rw) != 3:
+                    ok = False
+                    _err(diags, "PBE_REG_WORDS_LEN", f"PBE requires 3 64-bit reg words, got {len(rw)}", field="pbe.reg_words")
+                else:
+                    rw0, rw1, _rw2 = rw
+                    sx = (rw0 >> 24) & 0x1F
+                    sy = (rw0 >> 29) & 0x1F
+                    sz = (rw0 >> 34) & 0x1F
+                    if sx > 15 or sy > 15 or sz > 15:
+                        ok = False
+                        _err(diags, "PBE_LOG2_DIM_OOB", f"PBE log2 dims ({sx},{sy},{sz}) exceed 15 (32K)", field="PBESTATE_REG_WORD0")
+                    min_x = (rw1 >> 48) & 0xFFFF
+                    max_x = (rw1 >> 32) & 0xFFFF
+                    min_y = (rw1 >> 16) & 0xFFFF
+                    max_y = rw1 & 0xFFFF
+                    if min_x > max_x or min_y > max_y or max_x >= 32768 or max_y >= 32768:
+                        ok = False
+                        _err(
+                            diags,
+                            "PBE_CLIP_BOUNDS",
+                            f"PBE clip ({min_x}..{max_x}, {min_y}..{max_y}) invalid or >= 32768",
+                            field="PBESTATE_REG_WORD1",
+                        )
 
     if "isp" in spec:
         isp = spec["isp"]
-        if "isp_xtp_pipe_enable" in isp:
-            mode = int(isp["isp_xtp_pipe_enable"]) & 0x3
-            if mode > 2 or (int(isp["isp_xtp_pipe_enable"]) >> 2) != 0:
-                ok = False
-                _err(diags, "ISP_XTP_PIPE_MODE_OOB", f"CR_ISP_XTP_PIPE_ENABLE=0x{int(isp['isp_xtp_pipe_enable']):x} invalid (valid 0..2)", field="CR_ISP_XTP_PIPE_ENABLE")
-        if "isp_aa" in isp and int(isp["isp_aa"]) > 3:
+        if not isinstance(isp, dict):
             ok = False
-            _err(diags, "ISP_AA_INVALID", f"CR_ISP_AA={isp['isp_aa']} > 3", field="CR_ISP_AA")
-        if "te_aa" in isp and int(isp["te_aa"]) not in VALID_TE_AA_MODES:
+            _err(diags, "ISP_INVALID_SECTION", f"isp must be a dict, got {type(isp).__name__}", field="isp")
+        elif not isp:
             ok = False
-            _err(diags, "TE_AA_INVALID", f"CR_TE_AA={isp['te_aa']} not in {{0,1,5,7}}", field="CR_TE_AA")
-        if "ppp_screen" in isp:
-            ps = int(isp["ppp_screen"])
-            if (ps & (1 << 15)) or (ps & (1 << 31)):
+            _err(diags, "ISP_EMPTY_SECTION", "isp section is empty", field="isp")
+        else:
+            if not _require_fields(isp, REQUIRED_ISP_FIELDS, diags, code="ISP_MISSING_FIELD", prefix="isp"):
                 ok = False
-                _err(diags, "PPP_SCREEN_RESERVED", f"CR_PPP_SCREEN=0x{ps:08x} sets reserved bit 15 or 31", field="CR_PPP_SCREEN")
+            if "isp_xtp_pipe_enable" in isp and isp["isp_xtp_pipe_enable"] is not None:
+                pipe_mode = _as_int(isp["isp_xtp_pipe_enable"], min_val=0)
+                if pipe_mode is None or pipe_mode > 2:
+                    ok = False
+                    _err(
+                        diags,
+                        "ISP_XTP_PIPE_MODE_OOB",
+                        f"CR_ISP_XTP_PIPE_ENABLE={isp['isp_xtp_pipe_enable']!r} invalid (valid 0..2)",
+                        field="CR_ISP_XTP_PIPE_ENABLE",
+                    )
+            if "isp_aa" in isp and isp["isp_aa"] is not None:
+                isp_aa = _as_int(isp["isp_aa"], min_val=0)
+                if isp_aa is None or isp_aa > 3:
+                    ok = False
+                    _err(diags, "ISP_AA_INVALID", f"CR_ISP_AA={isp['isp_aa']!r} invalid (valid 0..3)", field="CR_ISP_AA")
+            if "te_aa" in isp and isp["te_aa"] is not None:
+                te_aa = _as_int(isp["te_aa"], min_val=0)
+                if te_aa is None or te_aa not in VALID_TE_AA_MODES:
+                    ok = False
+                    _err(diags, "TE_AA_INVALID", f"CR_TE_AA={isp['te_aa']!r} not in {{0,1,5,7}}", field="CR_TE_AA")
+            if "ppp_screen" in isp and isp["ppp_screen"] is not None:
+                ps = _as_int(isp["ppp_screen"], min_val=0, max_val=0xFFFFFFFF)
+                if ps is None:
+                    ok = False
+                    _err(diags, "PPP_SCREEN_RESERVED", f"CR_PPP_SCREEN={isp['ppp_screen']!r} invalid u32", field="CR_PPP_SCREEN")
+                elif (ps & (1 << 15)) or (ps & (1 << 31)):
+                    ok = False
+                    _err(diags, "PPP_SCREEN_RESERVED", f"CR_PPP_SCREEN=0x{ps:08x} sets reserved bit 15 or 31", field="CR_PPP_SCREEN")
 
     if "zls_v2" in spec:
         zls = spec["zls_v2"]
-        zwords = _to_u64_list(zls.get("zls_words", []))
-        if len(zwords) != 3:
+        if not isinstance(zls, dict) or not zls:
             ok = False
-            _err(diags, "ZLS_WORDS_LEN", f"ZLS v2 requires 3 64-bit words, got {len(zwords)}", field="zls_v2.zls_words")
+            _err(diags, "ZLS_INVALID_SECTION", "zls_v2 must be a non-empty dict", field="zls_v2")
         else:
-            zw0, zw1, zw2 = zwords
-            sx = (zw0 >> 24) & 0x1F
-            sy = (zw0 >> 29) & 0x1F
-            twiddled = bool((zw0 >> 22) & 1)
-            min_x = (zw1 >> 48) & 0xFFFF
-            max_x_m1 = (zw1 >> 32) & 0xFFFF
-            min_y = (zw1 >> 16) & 0xFFFF
-            max_y_m1 = zw1 & 0xFFFF
-            stride_m1 = (zw2 >> 32) & 0xFFFF
-            if sx > 15 or sy > 15:
+            zw_raw = zls.get("zls_words")
+            if zw_raw is None:
                 ok = False
-                _err(diags, "ZLS_LOG2_DIM_OOB", f"ZLS_WORD0 log2 dims ({sx},{sy}) > 15 (32K)", field="CR_ZLS_WORD0")
-            if min_x > max_x_m1 or min_y > max_y_m1 or max_x_m1 >= 32768 or max_y_m1 >= 32768:
-                ok = False
-                _err(
-                    diags,
-                    "ZLS_CLIP_BOUNDS",
-                    f"ZLS_WORD1 bounds ({min_x}..{max_x_m1}, {min_y}..{max_y_m1}) invalid or >= 32768",
-                    field="CR_ZLS_WORD1",
-                )
-            if (not twiddled) and stride_m1 == 0 and max_x_m1 > 0:
-                ok = False
-                _err(diags, "ZLS_LINEAR_ZERO_STRIDE", "Linear ZLS_WORD2 has stride_m1=0 for width > 1", field="CR_ZLS_WORD2")
+                _err(diags, "ZLS_WORDS_LEN", "ZLS v2 requires 3 64-bit words (missing zls_words)", field="zls_v2.zls_words")
+            else:
+                zwords, zw_err, zw_msg = _safe_u64_list(zw_raw)
+                if zw_err is not None or zwords is None:
+                    ok = False
+                    _err(diags, "ZLS_WORDS_LEN", f"ZLS v2 zls_words invalid: {zw_msg}", field="zls_v2.zls_words")
+                elif len(zwords) != 3:
+                    ok = False
+                    _err(diags, "ZLS_WORDS_LEN", f"ZLS v2 requires 3 64-bit words, got {len(zwords)}", field="zls_v2.zls_words")
+                else:
+                    zw0, zw1, zw2 = zwords
+                    sx = (zw0 >> 24) & 0x1F
+                    sy = (zw0 >> 29) & 0x1F
+                    twiddled = bool((zw0 >> 22) & 1)
+                    min_x = (zw1 >> 48) & 0xFFFF
+                    max_x_m1 = (zw1 >> 32) & 0xFFFF
+                    min_y = (zw1 >> 16) & 0xFFFF
+                    max_y_m1 = zw1 & 0xFFFF
+                    stride_m1 = (zw2 >> 32) & 0xFFFF
+                    if sx > 15 or sy > 15:
+                        ok = False
+                        _err(diags, "ZLS_LOG2_DIM_OOB", f"ZLS_WORD0 log2 dims ({sx},{sy}) > 15 (32K)", field="CR_ZLS_WORD0")
+                    if min_x > max_x_m1 or min_y > max_y_m1 or max_x_m1 >= 32768 or max_y_m1 >= 32768:
+                        ok = False
+                        _err(
+                            diags,
+                            "ZLS_CLIP_BOUNDS",
+                            f"ZLS_WORD1 bounds ({min_x}..{max_x_m1}, {min_y}..{max_y_m1}) invalid or >= 32768",
+                            field="CR_ZLS_WORD1",
+                        )
+                    if (not twiddled) and stride_m1 == 0 and max_x_m1 > 0:
+                        ok = False
+                        _err(diags, "ZLS_LINEAR_ZERO_STRIDE", "Linear ZLS_WORD2 has stride_m1=0 for width > 1", field="CR_ZLS_WORD2")
 
     checks["pbe_isp_zls_ok"] = ok
 
@@ -1125,151 +1617,216 @@ def validate_pbe_isp_zls(spec: Dict[str, Any], diags: List[Diagnostic], checks: 
 def validate_pds_texstate(spec: Dict[str, Any], diags: List[Diagnostic], checks: Dict[str, Any]) -> None:
     """Validate Volcanic PDS DOUTU/DOUTD and TEXSTATE 32K / raw-byte-VA / smpcnt descriptors."""
     ok = True
+    if not isinstance(spec, dict):
+        checks["pds_texstate_ok"] = False
+        return
 
     if "pds" in spec:
         pds = spec["pds"]
-        if "doutu_src0" in pds:
-            src0 = int(pds["doutu_src0"]) & 0xFFFFFFFFFFFFFFFF
-            exe_addr = (src0 & 0x3FFFFFFF) << 2
-            temps = (src0 >> 33) & 0x7F
-            if "expected_exe_addr" in pds:
-                exp = int(pds["expected_exe_addr"])
-                if (exp & 0x3) != 0:
+        if not isinstance(pds, dict):
+            ok = False
+            _err(diags, "PDS_INVALID_SECTION", f"pds must be a dict, got {type(pds).__name__}", field="pds")
+        elif not pds:
+            ok = False
+            _err(diags, "PDS_EMPTY_SECTION", "pds section is empty", field="pds")
+        else:
+            if not _require_fields(pds, REQUIRED_PDS_FIELDS, diags, code="PDS_MISSING_FIELD", prefix="pds"):
+                ok = False
+            if "doutu_src0" in pds and pds["doutu_src0"] is not None:
+                src0 = _as_int(pds["doutu_src0"], min_val=0, max_val=0xFFFFFFFFFFFFFFFF)
+                if src0 is None:
                     ok = False
-                    _err(diags, "PDS_DOUTU_EXE_UNALIGNED", f"expected_exe_addr 0x{exp:x} not 4B-aligned", field="doutu.exe_addr")
-                elif exe_addr != exp:
-                    # Catch Rogue [31:2] packing mistake where unshifted addr lands in [31:2]
-                    if (src0 & 0xFFFFFFFF) == exp:
+                    _err(diags, "PDS_INVALID_SECTION", f"pds.doutu_src0 invalid u64: {pds['doutu_src0']!r}", field="DOUTU_SRC0")
+                else:
+                    exe_addr = (src0 & 0x3FFFFFFF) << 2
+                    temps = (src0 >> 33) & 0x7F
+                    if exe_addr == 0:
+                        ok = False
+                        _err(diags, "PDS_DOUTU_ZERO_EXE_ADDR", "DOUTU SRC0 exe_addr is 0", field="DOUTU_SRC0.exe_addr")
+                    if "expected_exe_addr" in pds and pds["expected_exe_addr"] is not None:
+                        exp = _as_int(pds["expected_exe_addr"], min_val=0)
+                        if exp is None:
+                            ok = False
+                            _err(diags, "PDS_DOUTU_ADDR_MISMATCH", f"invalid expected_exe_addr={pds['expected_exe_addr']!r}", field="doutu.exe_addr")
+                        elif (exp & 0x3) != 0:
+                            ok = False
+                            _err(diags, "PDS_DOUTU_EXE_UNALIGNED", f"expected_exe_addr 0x{exp:x} not 4B-aligned", field="doutu.exe_addr")
+                        elif exe_addr != exp:
+                            # Catch Rogue [31:2] packing mistake where unshifted addr lands in [31:2]
+                            if (src0 & 0xFFFFFFFF) == exp:
+                                _err(
+                                    diags,
+                                    "PDS_DOUTU_ROGUE_UNSHIFTED",
+                                    f"DOUTU SRC0=0x{src0:016x} placed raw unshifted exe_addr in [31:0] (Rogue layout); Volcanic requires exe_addr>>2 in [29:0]",
+                                    field="DOUTU_SRC0",
+                                )
+                            else:
+                                _err(diags, "PDS_DOUTU_ADDR_MISMATCH", f"DOUTU exe_addr=0x{exe_addr:x} != expected 0x{exp:x}", field="DOUTU_SRC0")
+                            ok = False
+                    if temps > 128:
+                        ok = False
+                        _err(diags, "PDS_DOUTU_TEMPS_OOB", f"DOUTU temps={temps} exceeds 7-bit range", field="DOUTU_SRC0.temps")
+
+            if "doutd_src0" in pds and pds["doutd_src0"] is not None:
+                d0 = _as_int(pds["doutd_src0"], min_val=0, max_val=0xFFFFFFFFFFFFFFFF)
+                if d0 is None:
+                    ok = False
+                    _err(diags, "PDS_INVALID_SECTION", f"pds.doutd_src0 invalid u64: {pds['doutd_src0']!r}", field="DOUTD_SRC0")
+                else:
+                    # Rogue SLCMODE lives at bit 62 — must be 0 on Volcanic!
+                    if (d0 >> 62) & 1:
+                        ok = False
                         _err(
                             diags,
-                            "PDS_DOUTU_ROGUE_UNSHIFTED",
-                            f"DOUTU SRC0=0x{src0:016x} placed raw unshifted exe_addr in [31:0] (Rogue layout); Volcanic requires exe_addr>>2 in [29:0]",
-                            field="DOUTU_SRC0",
+                            "PDS_DOUTD_ROGUE_SLCMODE_BIT62",
+                            f"DOUTD SRC0=0x{d0:016x} sets bit 62 (Rogue SLCMODE); forbidden on Volcanic",
+                            field="DOUTD_SRC0",
                         )
-                    else:
-                        _err(diags, "PDS_DOUTU_ADDR_MISMATCH", f"DOUTU exe_addr=0x{exe_addr:x} != expected 0x{exp:x}", field="DOUTU_SRC0")
+                    if (d0 >> 61) & 1:
+                        ok = False
+                        _err(diags, "PDS_DOUTD_RESERVED_BIT61", f"DOUTD SRC0=0x{d0:016x} sets reserved bit 61", field="DOUTD_SRC0")
+                    sbase = d0 & ((1 << 48) - 1)
+                    if sbase == 0:
+                        ok = False
+                        _err(diags, "PDS_DOUTD_ZERO_SBASE", "DOUTD SRC0 sbase[47:0] is 0", field="DOUTD_SRC0.sbase")
+
+            if "doutd_src1" in pds and pds["doutd_src1"] is not None:
+                d1 = _as_int(pds["doutd_src1"], min_val=0, max_val=0xFFFFFFFF)
+                if d1 is None:
                     ok = False
-            if temps > 128:
-                ok = False
-                _err(diags, "PDS_DOUTU_TEMPS_OOB", f"DOUTU temps={temps} exceeds 7-bit range", field="DOUTU_SRC0.temps")
+                    _err(diags, "PDS_INVALID_SECTION", f"pds.doutd_src1 invalid u32: {pds['doutd_src1']!r}", field="DOUTD_SRC1")
+                else:
+                    bsize = d1 & 0xFFF
+                    rsvd_bit12 = (d1 >> 12) & 1
+                    rsvd_hi = (d1 >> 26) & 0x3
+                    if bsize == 0:
+                        ok = False
+                        _err(diags, "PDS_DOUTD_ZERO_BSIZE", "DOUTD SRC1 bsize[11:0] is 0", field="DOUTD_SRC1.bsize")
+                    if rsvd_bit12 != 0 or rsvd_hi != 0:
+                        ok = False
+                        _err(diags, "PDS_DOUTD_SRC1_RSVD", f"DOUTD SRC1 reserved bits [27:26,12] non-zero (0x{d1:08x})", field="DOUTD_SRC1")
 
-        if "doutd_src0" in pds:
-            d0 = int(pds["doutd_src0"]) & 0xFFFFFFFFFFFFFFFF
-            # Rogue SLCMODE lives at bit 62 — must be 0 on Volcanic!
-            if (d0 >> 62) & 1:
-                ok = False
-                _err(
-                    diags,
-                    "PDS_DOUTD_ROGUE_SLCMODE_BIT62",
-                    f"DOUTD SRC0=0x{d0:016x} sets bit 62 (Rogue SLCMODE); forbidden on Volcanic",
-                    field="DOUTD_SRC0",
-                )
-            if (d0 >> 61) & 1:
-                ok = False
-                _err(diags, "PDS_DOUTD_RESERVED_BIT61", f"DOUTD SRC0=0x{d0:016x} sets reserved bit 61", field="DOUTD_SRC0")
-            sbase = d0 & ((1 << 48) - 1)
-            if sbase == 0:
-                ok = False
-                _err(diags, "PDS_DOUTD_ZERO_SBASE", "DOUTD SRC0 sbase[47:0] is 0", field="DOUTD_SRC0.sbase")
-
-        if "doutd_src1" in pds:
-            d1 = int(pds["doutd_src1"]) & 0xFFFFFFFF
-            bsize = d1 & 0xFFF
-            rsvd_bit12 = (d1 >> 12) & 1
-            rsvd_hi = (d1 >> 26) & 0x3
-            if bsize == 0:
-                ok = False
-                _err(diags, "PDS_DOUTD_ZERO_BSIZE", "DOUTD SRC1 bsize[11:0] is 0", field="DOUTD_SRC1.bsize")
-            if rsvd_bit12 != 0 or rsvd_hi != 0:
-                ok = False
-                _err(diags, "PDS_DOUTD_SRC1_RSVD", f"DOUTD SRC1 reserved bits [27:26,12] non-zero (0x{d1:08x})", field="DOUTD_SRC1")
-
-        if "dout_insts" in pds:
-            for idx, inst in enumerate(_to_u32_list(pds["dout_insts"])):
-                op = inst & 0xF0000007
-                if op not in VALID_PDS_DOUT_OPCODES:
+            if "dout_insts" in pds and pds["dout_insts"] is not None:
+                insts, inst_err, inst_msg = _safe_u32_list(pds["dout_insts"])
+                if inst_err is not None or insts is None:
                     ok = False
-                    _err(
-                        diags,
-                        "PDS_DOUT_INVALID_OPCODE",
-                        f"PDS DOUT inst[{idx}]=0x{inst:08x} opcode 0x{op:08x} not in DOUTD/DOUTW/DOUTU/DOUTC/DOUTI",
-                        offset=idx * 4,
-                    )
+                    _err(diags, "PDS_INVALID_SECTION", f"pds.dout_insts invalid: {inst_msg}", field="pds.dout_insts")
+                elif len(insts) == 0:
+                    ok = False
+                    _err(diags, "PDS_DOUT_INSTS_EMPTY", "pds.dout_insts is empty", field="pds.dout_insts")
+                else:
+                    for idx, inst in enumerate(insts):
+                        op = inst & 0xF0000007
+                        if op not in VALID_PDS_DOUT_OPCODES:
+                            ok = False
+                            _err(
+                                diags,
+                                "PDS_DOUT_INVALID_OPCODE",
+                                f"PDS DOUT inst[{idx}]=0x{inst:08x} opcode 0x{op:08x} not in DOUTD/DOUTW/DOUTU/DOUTC/DOUTI",
+                                offset=idx * 4,
+                            )
 
     if "texstate" in spec:
         ts = spec["texstate"]
-        img = _to_u64_list(ts.get("image_words", []))
-        if len(img) < 3 or len(img) > 4:
+        if not isinstance(ts, dict) or not ts:
             ok = False
-            _err(diags, "TEXSTATE_IMAGE_WORDS_LEN", f"TEXSTATE requires 3 or 4 64-bit image words, got {len(img)}", field="texstate.image_words")
+            _err(diags, "TEXSTATE_INVALID_SECTION", "texstate must be a non-empty dict", field="texstate")
         else:
-            w0, w1, w2 = img[0], img[1], img[2]
-            textype = w0 & 0x7
-            width_m1 = (w0 >> 27) & 0x7FFF
-            height_m1 = (w0 >> 42) & 0x7FFF
-            top_junk = (w0 >> 57) & 0x7F
-            if textype > 5:
+            img_raw = ts.get("image_words")
+            if img_raw is None:
                 ok = False
-                _err(diags, "TEXSTATE_BAD_TEXTYPE", f"IMAGE_WORD0 textype={textype} > 5", field="IMAGE_WORD0.textype")
-            if top_junk != 0:
-                ok = False
-                _err(
-                    diags,
-                    "TEXSTATE_UPSTREAM_14B_WIDTH_HEIGHT_DRIFT",
-                    f"IMAGE_WORD0 bits [63:57]=0x{top_junk:02x} non-zero; indicates upstream 14b [62:49] height packing instead of DXT-48-1536 15b [56:42]/[41:27]",
-                    field="IMAGE_WORD0",
-                )
-            if "expected_width" in ts and (width_m1 + 1) != int(ts["expected_width"]):
-                ok = False
-                _err(
-                    diags,
-                    "TEXSTATE_WIDTH_MISMATCH",
-                    f"IMAGE_WORD0 width={width_m1 + 1} != expected {ts['expected_width']}",
-                    field="IMAGE_WORD0.width",
-                )
-            if "expected_height" in ts and (height_m1 + 1) != int(ts["expected_height"]):
-                ok = False
-                _err(
-                    diags,
-                    "TEXSTATE_HEIGHT_MISMATCH",
-                    f"IMAGE_WORD0 height={height_m1 + 1} != expected {ts['expected_height']}",
-                    field="IMAGE_WORD0.height",
-                )
-
-            texaddr = (w1 & ((1 << 45) - 1)) | (((w1 >> 45) & 1) << 47)
-            if "expected_va" in ts:
-                exp_va = int(ts["expected_va"])
-                if texaddr == (exp_va >> 2) and exp_va != 0:
+                _err(diags, "TEXSTATE_IMAGE_WORDS_LEN", "TEXSTATE requires 3 or 4 64-bit image words (missing image_words)", field="texstate.image_words")
+            else:
+                img, img_err, img_msg = _safe_u64_list(img_raw)
+                if img_err is not None or img is None:
                     ok = False
-                    _err(
-                        diags,
-                        "TEXSTATE_ROGUE_SHIFT2_VA",
-                        f"IMAGE_WORD1 texaddr=0x{texaddr:x} equals expected_va>>2; DXT-48-1536 uses raw byte VA ([44:0]+[45]=VA[47])",
-                        field="IMAGE_WORD1.texaddr",
-                    )
-                elif texaddr != exp_va:
+                    _err(diags, "TEXSTATE_IMAGE_WORDS_LEN", f"TEXSTATE image_words invalid: {img_msg}", field="texstate.image_words")
+                elif len(img) < 3 or len(img) > 4:
                     ok = False
-                    _err(diags, "TEXSTATE_VA_MISMATCH", f"IMAGE_WORD1 texaddr=0x{texaddr:x} != expected 0x{exp_va:x}", field="IMAGE_WORD1.texaddr")
-            elif texaddr == 0:
-                ok = False
-                _err(diags, "TEXSTATE_ZERO_VA", "IMAGE_WORD1 texaddr is 0", field="IMAGE_WORD1.texaddr")
+                    _err(diags, "TEXSTATE_IMAGE_WORDS_LEN", f"TEXSTATE requires 3 or 4 64-bit image words, got {len(img)}", field="texstate.image_words")
+                else:
+                    w0, w1, w2 = img[0], img[1], img[2]
+                    textype = w0 & 0x7
+                    width_m1 = (w0 >> 27) & 0x7FFF
+                    height_m1 = (w0 >> 42) & 0x7FFF
+                    top_junk = (w0 >> 57) & 0x7F
+                    if textype > 5:
+                        ok = False
+                        _err(diags, "TEXSTATE_BAD_TEXTYPE", f"IMAGE_WORD0 textype={textype} > 5", field="IMAGE_WORD0.textype")
+                    if top_junk != 0:
+                        ok = False
+                        _err(
+                            diags,
+                            "TEXSTATE_UPSTREAM_14B_WIDTH_HEIGHT_DRIFT",
+                            f"IMAGE_WORD0 bits [63:57]=0x{top_junk:02x} non-zero; indicates upstream 14b [62:49] height packing instead of DXT-48-1536 15b [56:42]/[41:27]",
+                            field="IMAGE_WORD0",
+                        )
+                    if "expected_width" in ts and ts["expected_width"] is not None:
+                        exp_w = _as_int(ts["expected_width"], min_val=1)
+                        if exp_w is None or (width_m1 + 1) != exp_w:
+                            ok = False
+                            _err(
+                                diags,
+                                "TEXSTATE_WIDTH_MISMATCH",
+                                f"IMAGE_WORD0 width={width_m1 + 1} != expected {ts['expected_width']!r}",
+                                field="IMAGE_WORD0.width",
+                            )
+                    if "expected_height" in ts and ts["expected_height"] is not None:
+                        exp_h = _as_int(ts["expected_height"], min_val=1)
+                        if exp_h is None or (height_m1 + 1) != exp_h:
+                            ok = False
+                            _err(
+                                diags,
+                                "TEXSTATE_HEIGHT_MISMATCH",
+                                f"IMAGE_WORD0 height={height_m1 + 1} != expected {ts['expected_height']!r}",
+                                field="IMAGE_WORD0.height",
+                            )
 
-            smpcnt = (w2 >> 6) & 0x3
-            checks["texstate_samples"] = 1 << smpcnt
-            if "expected_samples" in ts and (1 << smpcnt) != int(ts["expected_samples"]):
-                ok = False
-                _err(
-                    diags,
-                    "TEXSTATE_SMPCNT_MISMATCH",
-                    f"IMAGE_WORD2.smpcnt[7:6] encodes {1 << smpcnt}x != expected {ts['expected_samples']}x",
-                    field="IMAGE_WORD2.smpcnt",
-                )
+                    texaddr = (w1 & ((1 << 45) - 1)) | (((w1 >> 45) & 1) << 47)
+                    if "expected_va" in ts and ts["expected_va"] is not None:
+                        exp_va = _as_int(ts["expected_va"], min_val=0)
+                        if exp_va is None:
+                            ok = False
+                            _err(diags, "TEXSTATE_VA_MISMATCH", f"invalid expected_va={ts['expected_va']!r}", field="IMAGE_WORD1.texaddr")
+                        elif texaddr == (exp_va >> 2) and exp_va != 0:
+                            ok = False
+                            _err(
+                                diags,
+                                "TEXSTATE_ROGUE_SHIFT2_VA",
+                                f"IMAGE_WORD1 texaddr=0x{texaddr:x} equals expected_va>>2; DXT-48-1536 uses raw byte VA ([44:0]+[45]=VA[47])",
+                                field="IMAGE_WORD1.texaddr",
+                            )
+                        elif texaddr != exp_va:
+                            ok = False
+                            _err(diags, "TEXSTATE_VA_MISMATCH", f"IMAGE_WORD1 texaddr=0x{texaddr:x} != expected 0x{exp_va:x}", field="IMAGE_WORD1.texaddr")
+                    elif texaddr == 0:
+                        ok = False
+                        _err(diags, "TEXSTATE_ZERO_VA", "IMAGE_WORD1 texaddr is 0", field="IMAGE_WORD1.texaddr")
 
-        if "sampler_word1" in ts:
-            sw1 = int(ts["sampler_word1"]) & 0xFFFFFFFFFFFFFFFF
-            if (sw1 >> 12) != 0:
+                    smpcnt = (w2 >> 6) & 0x3
+                    checks["texstate_samples"] = 1 << smpcnt
+                    if "expected_samples" in ts and ts["expected_samples"] is not None:
+                        exp_s = _as_int(ts["expected_samples"], min_val=1)
+                        if exp_s is None or (1 << smpcnt) != exp_s:
+                            ok = False
+                            _err(
+                                diags,
+                                "TEXSTATE_SMPCNT_MISMATCH",
+                                f"IMAGE_WORD2.smpcnt[7:6] encodes {1 << smpcnt}x != expected {ts['expected_samples']!r}x",
+                                field="IMAGE_WORD2.smpcnt",
+                            )
+
+            if "sampler_word1" not in ts or ts["sampler_word1"] is None:
                 ok = False
-                _err(diags, "TEXSTATE_SAMPLER1_RSVD", f"SAMPLER_WORD1=0x{sw1:016x} has bits above [11:0] set", field="SAMPLER_WORD1")
+                _err(diags, "TEXSTATE_MISSING_SAMPLER_WORD1", "texstate missing required sampler_word1", field="texstate.sampler_word1")
+            else:
+                sw1 = _as_int(ts["sampler_word1"], min_val=0, max_val=0xFFFFFFFFFFFFFFFF)
+                if sw1 is None:
+                    ok = False
+                    _err(diags, "TEXSTATE_SAMPLER1_RSVD", f"SAMPLER_WORD1={ts['sampler_word1']!r} invalid u64", field="SAMPLER_WORD1")
+                elif (sw1 >> 12) != 0:
+                    ok = False
+                    _err(diags, "TEXSTATE_SAMPLER1_RSVD", f"SAMPLER_WORD1=0x{sw1:016x} has bits above [11:0] set", field="SAMPLER_WORD1")
 
     checks["pds_texstate_ok"] = ok
 
@@ -1378,48 +1935,99 @@ def encode_mmuv4_pte(
 
 
 def validate_mmuv4(
-    mmu: Dict[str, Any],
+    mmu: Any,
     diags: List[Diagnostic],
     checks: Dict[str, Any],
 ) -> None:
     """Validate Volcanic MMUv4 PxE bitfields, Laguna non-coherent DMA, and 3-level VA walk."""
-    ok = True
+    if not isinstance(mmu, dict):
+        _err(diags, "MMUV4_INVALID_SECTION", f"mmuv4 must be a dict, got {type(mmu).__name__}", field="mmuv4")
+        checks["mmuv4_ok"] = False
+        return
+    if not mmu:
+        _err(diags, "MMUV4_EMPTY_SECTION", "mmuv4 section is empty", field="mmuv4")
+        checks["mmuv4_ok"] = False
+        return
 
-    if mmu.get("gpu_dma_coherent") is True:
-        ok = False
-        _err(
-            diags,
-            "MMUV4_LAGUNA_FALSE_DMA_COHERENT",
-            "gpu0 declares dma-coherent=true, but Laguna DXT-48-1536 has eCacheSnoopingMode=0 "
-            "(non-coherent); ARM64 dma_sync becomes a no-op, leaving PC/PD/PT writes in CPU cache "
-            "and causing immediate level=PC(2) translation faults",
-            field="mmu.gpu_dma_coherent",
-        )
+    ok = _require_fields(mmu, REQUIRED_MMUV4_FIELDS, diags, code="MMUV4_MISSING_FIELD", prefix="mmu")
 
-    if mmu.get("pt_sync_flushed") is False:
-        ok = False
-        _err(
-            diags,
-            "MMUV4_UNFLUSHED_PT_DRAM",
-            "Page table updates not flushed to DRAM before GPU kick; non-coherent MMUv4 walker sees stale zeros",
-            field="mmu.pt_sync_flushed",
-        )
+    if "gpu_dma_coherent" in mmu and mmu["gpu_dma_coherent"] is not None:
+        gdc = mmu["gpu_dma_coherent"]
+        if gdc is True:
+            ok = False
+            _err(
+                diags,
+                "MMUV4_LAGUNA_FALSE_DMA_COHERENT",
+                "gpu0 declares dma-coherent=true, but Laguna DXT-48-1536 has eCacheSnoopingMode=0 "
+                "(non-coherent); ARM64 dma_sync becomes a no-op, leaving PC/PD/PT writes in CPU cache "
+                "and causing immediate level=PC(2) translation faults",
+                field="mmu.gpu_dma_coherent",
+            )
+        elif gdc is not False:
+            ok = False
+            _err(
+                diags,
+                "MMUV4_INVALID_SECTION",
+                f"gpu_dma_coherent must be a bool (False), got {gdc!r}",
+                field="mmu.gpu_dma_coherent",
+            )
+
+    if "pt_sync_flushed" in mmu and mmu["pt_sync_flushed"] is not None:
+        psf = mmu["pt_sync_flushed"]
+        if psf is False:
+            ok = False
+            _err(
+                diags,
+                "MMUV4_UNFLUSHED_PT_DRAM",
+                "Page table updates not flushed to DRAM before GPU kick; non-coherent MMUv4 walker sees stale zeros",
+                field="mmu.pt_sync_flushed",
+            )
+        elif psf is not True:
+            ok = False
+            _err(
+                diags,
+                "MMUV4_INVALID_SECTION",
+                f"pt_sync_flushed must be a bool (True), got {psf!r}",
+                field="mmu.pt_sync_flushed",
+            )
 
     pc_base_pa = mmu.get("pc_base_pa")
     if pc_base_pa is not None:
-        pa = int(pc_base_pa)
-        if pa == 0 or (pa & 0xFFF) != 0 or pa >= (1 << MMUV4_PA_BITS):
+        pa = _as_int(pc_base_pa, min_val=0)
+        if pa is None or pa == 0 or (pa & 0xFFF) != 0 or pa >= (1 << MMUV4_PA_BITS):
             ok = False
             _err(
                 diags,
                 "MMUV4_PC_BASE_INVALID",
-                f"pc_base_pa=0x{pa:x} must be non-zero, 4KiB-aligned, and within 40-bit PA",
+                f"pc_base_pa={pc_base_pa!r} must be non-zero, 4KiB-aligned, and within 40-bit PA",
                 field="mmu.pc_base_pa",
             )
 
     if "fault_status1" in mmu or "fault_status2" in mmu:
-        dec = decode_mmu_fault_status(mmu.get("fault_status1", 0), mmu.get("fault_status2", 0))
-        checks["mmuv4_decoded_fault"] = dec
+        s1_raw = mmu["fault_status1"] if "fault_status1" in mmu else 0
+        s2_raw = mmu["fault_status2"] if "fault_status2" in mmu else 0
+        s1 = _as_int(s1_raw, min_val=0, max_val=0xFFFFFFFFFFFFFFFF)
+        s2 = _as_int(s2_raw, min_val=0, max_val=0xFFFFFFFFFFFFFFFF)
+        if s1 is None or s2 is None:
+            ok = False
+            _err(
+                diags,
+                "MMUV4_FAULT_STATUS_INVALID",
+                f"Invalid fault_status values (fault_status1={s1_raw!r}, fault_status2={s2_raw!r})",
+                field="mmu.fault_status1",
+            )
+        else:
+            dec = decode_mmu_fault_status(s1, s2)
+            checks["mmuv4_decoded_fault"] = dec
+            if dec["valid"] or dec["fbm_fault"]:
+                ok = False
+                _err(
+                    diags,
+                    "MMUV4_FAULT_STATUS_ACTIVE",
+                    f"Active MMU fault: level={dec['level_name']} req={dec['req_name']} "
+                    f"va=0x{dec['va']:x} pc_ctx={dec['pc_ctx']} fbm_fault={dec['fbm_fault']}",
+                    field="mmu.fault_status1",
+                )
 
     pce_val = mmu.get("pce")
     pde_val = mmu.get("pde")
@@ -1427,108 +2035,133 @@ def validate_mmuv4(
 
     walk_va = mmu.get("walk_va")
     if walk_va is not None:
-        va = int(walk_va)
-        if va >= (1 << MMUV4_VA_BITS):
+        va = _as_int(walk_va, min_val=0)
+        if va is None or va >= (1 << MMUV4_VA_BITS):
             ok = False
-            _err(diags, "MMUV4_VA_OUT_OF_RANGE", f"walk_va=0x{va:x} exceeds 40-bit Volcanic VA", field="mmu.walk_va")
-        checks["mmuv4_walk_indices"] = {
-            "pc_idx": (va >> 30) & 0x3FF,
-            "pd_idx": (va >> 21) & 0x1FF,
-            "pt_idx": (va >> 12) & 0x1FF,
-            "page_off": va & 0xFFF,
-        }
+            _err(diags, "MMUV4_VA_OUT_OF_RANGE", f"walk_va={walk_va!r} out of 40-bit Volcanic VA range", field="mmu.walk_va")
+        else:
+            checks["mmuv4_walk_indices"] = {
+                "pc_idx": (va >> 30) & 0x3FF,
+                "pd_idx": (va >> 21) & 0x1FF,
+                "pt_idx": (va >> 12) & 0x1FF,
+                "page_off": va & 0xFFF,
+            }
 
     if pce_val is not None:
-        pce = int(pce_val)
-        if pce < 0 or pce > 0xFFFFFFFF:
+        pce = _as_int(pce_val, min_val=0, max_val=0xFFFFFFFF)
+        if pce is None:
             ok = False
-            _err(diags, "MMUV4_PCE_WIDTH", f"MMUv4 PC entry must be 32-bit, got 0x{pce:x}", field="mmu.pce")
-        if (pce & 1) == 0:
-            ok = False
-            _err(diags, "MMUV4_PC_FAULT_INVALID", f"PCE=0x{pce:08x} VALID bit 0 clear -> level=PC(2) fault", field="mmu.pce")
-        if (pce >> 1) & 1:
-            ok = False
-            _err(diags, "MMUV4_PC_ROGUE_PENDING_BIT", f"PCE=0x{pce:08x} sets Rogue PENDING bit 1 (dropped in MMUv4)", field="mmu.pce")
-        if (pce >> 2) & 0x3:
-            ok = False
-            _err(diags, "MMUV4_PC_RSVD_BITS", f"PCE=0x{pce:08x} has reserved bits [3:2] set", field="mmu.pce")
-        pd_pa_from_pce = ((pce >> 4) & 0xFFFFFFF) << 12
-        checks["mmuv4_pce_pd_pa"] = f"0x{pd_pa_from_pce:x}"
-        if "expected_pd_pa" in mmu and pd_pa_from_pce != int(mmu["expected_pd_pa"]):
-            ok = False
-            _err(
-                diags,
-                "MMUV4_PCE_PD_PA_MISMATCH",
-                f"PCE PD_BASE=0x{pd_pa_from_pce:x} != expected 0x{int(mmu['expected_pd_pa']):x}",
-                field="mmu.pce",
-            )
+            _err(diags, "MMUV4_PCE_WIDTH", f"MMUv4 PC entry must be 32-bit unsigned int, got {pce_val!r}", field="mmu.pce")
+        else:
+            if (pce & 1) == 0:
+                ok = False
+                _err(diags, "MMUV4_PC_FAULT_INVALID", f"PCE=0x{pce:08x} VALID bit 0 clear -> level=PC(2) fault", field="mmu.pce")
+            if (pce >> 1) & 1:
+                ok = False
+                _err(diags, "MMUV4_PC_ROGUE_PENDING_BIT", f"PCE=0x{pce:08x} sets Rogue PENDING bit 1 (dropped in MMUv4)", field="mmu.pce")
+            if (pce >> 2) & 0x3:
+                ok = False
+                _err(diags, "MMUV4_PC_RSVD_BITS", f"PCE=0x{pce:08x} has reserved bits [3:2] set", field="mmu.pce")
+            pd_pa_from_pce = ((pce >> 4) & 0xFFFFFFF) << 12
+            checks["mmuv4_pce_pd_pa"] = f"0x{pd_pa_from_pce:x}"
+            if pd_pa_from_pce == 0:
+                ok = False
+                _err(diags, "MMUV4_PCE_ZERO_PD_PA", "PCE PD_BASE[31:4] is 0 (null page directory PA)", field="mmu.pce")
+            if "expected_pd_pa" in mmu and mmu["expected_pd_pa"] is not None:
+                exp_pd = _as_int(mmu["expected_pd_pa"], min_val=0)
+                if exp_pd is None or pd_pa_from_pce != exp_pd:
+                    ok = False
+                    _err(
+                        diags,
+                        "MMUV4_PCE_PD_PA_MISMATCH",
+                        f"PCE PD_BASE=0x{pd_pa_from_pce:x} != expected {mmu['expected_pd_pa']!r}",
+                        field="mmu.pce",
+                    )
 
     if pde_val is not None:
-        pde = int(pde_val) & 0xFFFFFFFFFFFFFFFF
-        if (pde & 1) == 0:
+        pde = _as_int(pde_val, min_val=0, max_val=0xFFFFFFFFFFFFFFFF)
+        if pde is None:
             ok = False
-            _err(diags, "MMUV4_PD_FAULT_INVALID", f"PDE=0x{pde:016x} VALID bit 0 clear -> level=PD(1) fault", field="mmu.pde")
-        if (pde >> 40) & 1:
-            ok = False
-            _err(diags, "MMUV4_PD_ROGUE_PENDING_BIT", f"PDE=0x{pde:016x} sets Rogue ENTRY_PENDING bit 40 (dropped in MMUv4)", field="mmu.pde")
-        if (pde >> 1) & 0x7:
-            ok = False
-            _err(
-                diags,
-                "MMUV4_PD_ROGUE_PAGESIZE_BITS",
-                f"PDE=0x{pde:016x} sets Rogue PAGE_SIZE[3:1]={((pde >> 1) & 0x7)} (MMUv4 uses MMU_PAGE_SIZE_RANGE)",
-                field="mmu.pde",
-            )
-        pt_pa_from_pde = pde & 0xFFFFFFFFF0
-        if (pt_pa_from_pde & 0xFFF) != 0:
-            ok = False
-            _err(diags, "MMUV4_PDE_PT_PA_UNALIGNED", f"PDE PT_BASE=0x{pt_pa_from_pde:x} not 4KiB aligned", field="mmu.pde")
-        checks["mmuv4_pde_pt_pa"] = f"0x{pt_pa_from_pde:x}"
-        if "expected_pt_pa" in mmu and pt_pa_from_pde != int(mmu["expected_pt_pa"]):
-            ok = False
-            _err(
-                diags,
-                "MMUV4_PDE_PT_PA_MISMATCH",
-                f"PDE PT_BASE=0x{pt_pa_from_pde:x} != expected 0x{int(mmu['expected_pt_pa']):x}",
-                field="mmu.pde",
-            )
+            _err(diags, "MMUV4_PDE_WIDTH", f"MMUv4 PD entry must be 64-bit unsigned int, got {pde_val!r}", field="mmu.pde")
+        else:
+            if (pde & 1) == 0:
+                ok = False
+                _err(diags, "MMUV4_PD_FAULT_INVALID", f"PDE=0x{pde:016x} VALID bit 0 clear -> level=PD(1) fault", field="mmu.pde")
+            if (pde >> 40) & 1:
+                ok = False
+                _err(diags, "MMUV4_PD_ROGUE_PENDING_BIT", f"PDE=0x{pde:016x} sets Rogue ENTRY_PENDING bit 40 (dropped in MMUv4)", field="mmu.pde")
+            if (pde >> 1) & 0x7:
+                ok = False
+                _err(
+                    diags,
+                    "MMUV4_PD_ROGUE_PAGESIZE_BITS",
+                    f"PDE=0x{pde:016x} sets Rogue PAGE_SIZE[3:1]={((pde >> 1) & 0x7)} (MMUv4 uses MMU_PAGE_SIZE_RANGE)",
+                    field="mmu.pde",
+                )
+            pt_pa_from_pde = pde & 0xFFFFFFFFF0
+            if (pt_pa_from_pde & 0xFFF) != 0:
+                ok = False
+                _err(diags, "MMUV4_PDE_PT_PA_UNALIGNED", f"PDE PT_BASE=0x{pt_pa_from_pde:x} not 4KiB aligned", field="mmu.pde")
+            checks["mmuv4_pde_pt_pa"] = f"0x{pt_pa_from_pde:x}"
+            if pt_pa_from_pde == 0:
+                ok = False
+                _err(diags, "MMUV4_PDE_ZERO_PT_PA", "PDE PT_BASE[39:12] is 0 (null page table PA)", field="mmu.pde")
+            if "expected_pt_pa" in mmu and mmu["expected_pt_pa"] is not None:
+                exp_pt = _as_int(mmu["expected_pt_pa"], min_val=0)
+                if exp_pt is None or pt_pa_from_pde != exp_pt:
+                    ok = False
+                    _err(
+                        diags,
+                        "MMUV4_PDE_PT_PA_MISMATCH",
+                        f"PDE PT_BASE=0x{pt_pa_from_pde:x} != expected {mmu['expected_pt_pa']!r}",
+                        field="mmu.pde",
+                    )
 
     if pte_val is not None:
-        pte = int(pte_val) & 0xFFFFFFFFFFFFFFFF
-        if (pte & 1) == 0:
+        pte = _as_int(pte_val, min_val=0, max_val=0xFFFFFFFFFFFFFFFF)
+        if pte is None:
             ok = False
-            _err(diags, "MMUV4_PT_FAULT_INVALID", f"PTE=0x{pte:016x} VALID bit 0 clear -> level=PT(0) fault", field="mmu.pte")
-        if (pte >> 3) & 1:
-            ok = False
-            _err(
-                diags,
-                "MMUV4_PT_ROGUE_SLC_BYPASS_BIT",
-                f"PTE=0x{pte:016x} sets Rogue SLC_BYPASS bit 3 (MMUv4 uses AXCACHE[61:58])",
-                field="mmu.pte",
-            )
-        if (pte >> 5) & 1:
-            ok = False
-            _err(diags, "MMUV4_PT_ROGUE_PENDING_BIT", f"PTE=0x{pte:016x} sets Rogue PENDING bit 5 (dropped in MMUv4)", field="mmu.pte")
-        axcache = (pte >> MMUV4_AXCACHE_SHIFT) & 0xF
-        if axcache not in (MMUV4_AXCACHE_UNCACHED, MMUV4_AXCACHE_CACHED):
-            ok = False
-            _err(
-                diags,
-                "MMUV4_PT_AXCACHE_INVALID",
-                f"PTE AXCACHE[61:58]=0x{axcache:x} not in {{0x3 (uncached), 0xf (cached)}}",
-                field="mmu.pte.axcache",
-            )
-        page_pa = pte & 0xFFFFFFF000
-        checks["mmuv4_pte_page_pa"] = f"0x{page_pa:x}"
-        checks["mmuv4_pte_axcache"] = f"0x{axcache:x}"
-        if "expected_page_pa" in mmu and page_pa != int(mmu["expected_page_pa"]):
-            ok = False
-            _err(
-                diags,
-                "MMUV4_PTE_PA_MISMATCH",
-                f"PTE page PA=0x{page_pa:x} != expected 0x{int(mmu['expected_page_pa']):x}",
-                field="mmu.pte",
-            )
+            _err(diags, "MMUV4_PTE_WIDTH", f"MMUv4 PT entry must be 64-bit unsigned int, got {pte_val!r}", field="mmu.pte")
+        else:
+            if (pte & 1) == 0:
+                ok = False
+                _err(diags, "MMUV4_PT_FAULT_INVALID", f"PTE=0x{pte:016x} VALID bit 0 clear -> level=PT(0) fault", field="mmu.pte")
+            if (pte >> 3) & 1:
+                ok = False
+                _err(
+                    diags,
+                    "MMUV4_PT_ROGUE_SLC_BYPASS_BIT",
+                    f"PTE=0x{pte:016x} sets Rogue SLC_BYPASS bit 3 (MMUv4 uses AXCACHE[61:58])",
+                    field="mmu.pte",
+                )
+            if (pte >> 5) & 1:
+                ok = False
+                _err(diags, "MMUV4_PT_ROGUE_PENDING_BIT", f"PTE=0x{pte:016x} sets Rogue PENDING bit 5 (dropped in MMUv4)", field="mmu.pte")
+            axcache = (pte >> MMUV4_AXCACHE_SHIFT) & 0xF
+            if axcache not in (MMUV4_AXCACHE_UNCACHED, MMUV4_AXCACHE_CACHED):
+                ok = False
+                _err(
+                    diags,
+                    "MMUV4_PT_AXCACHE_INVALID",
+                    f"PTE AXCACHE[61:58]=0x{axcache:x} not in {{0x3 (uncached), 0xf (cached)}}",
+                    field="mmu.pte.axcache",
+                )
+            page_pa = pte & 0xFFFFFFF000
+            checks["mmuv4_pte_page_pa"] = f"0x{page_pa:x}"
+            checks["mmuv4_pte_axcache"] = f"0x{axcache:x}"
+            if page_pa == 0:
+                ok = False
+                _err(diags, "MMUV4_PTE_ZERO_PAGE_PA", "PTE PAGE_BASE[39:12] is 0 (null page PA)", field="mmu.pte")
+            if "expected_page_pa" in mmu and mmu["expected_page_pa"] is not None:
+                exp_page = _as_int(mmu["expected_page_pa"], min_val=0)
+                if exp_page is None or page_pa != exp_page:
+                    ok = False
+                    _err(
+                        diags,
+                        "MMUV4_PTE_PA_MISMATCH",
+                        f"PTE page PA=0x{page_pa:x} != expected {mmu['expected_page_pa']!r}",
+                        field="mmu.pte",
+                    )
 
     checks["mmuv4_ok"] = ok
 
@@ -1538,62 +2171,124 @@ def validate_mmuv4(
 # ---------------------------------------------------------------------------
 
 def validate_bundle(
-    payload: Dict[str, Any],
+    payload: Any,
     *,
     workload: str = "volcanic-cs-bundle",
     target: str = "volcanic-dxt-48-1536",
+    required_sections: Optional[Sequence[str]] = REQUIRED_BUNDLE_SECTIONS,
 ) -> Dict[str, Any]:
     """Validate any combination of FW-ABI, CDM, DCE, PPP, PBE/ISP/ZLS, PDS/TEXSTATE, MMUv4."""
     t0 = time.perf_counter()
     diags: List[Diagnostic] = []
     checks: Dict[str, Any] = {}
 
-    if "fw_abi" in payload:
-        validate_fw_abi(payload["fw_abi"], diags, checks)
-    if "cdm" in payload:
-        cdm_obj = payload["cdm"]
-        if isinstance(cdm_obj, dict):
-            validate_cdm_stream(
-                cdm_obj["words"],
-                diags,
-                checks,
-                require_terminate=bool(cdm_obj.get("require_terminate", True)),
-                is_substream=bool(cdm_obj.get("is_substream", False)),
-            )
-        else:
-            validate_cdm_stream(cdm_obj, diags, checks)
-    if "dce" in payload:
-        dce_obj = payload["dce"]
-        if isinstance(dce_obj, dict):
-            validate_dce_stream(
-                dce_obj["qwords"],
-                diags,
-                checks,
-                handle_entries=dce_obj.get("handle_entries"),
-                draw_arg_descs=dce_obj.get("draw_arg_descs"),
-            )
-        else:
-            validate_dce_stream(dce_obj, diags, checks)
-    if "ppp" in payload:
-        ppp_obj = payload["ppp"]
-        if isinstance(ppp_obj, dict):
-            validate_ppp_state(
-                ppp_obj["words"],
-                diags,
-                checks,
-                pixel_shader_table=ppp_obj.get("pixel_shader_table"),
-            )
-        else:
-            validate_ppp_state(ppp_obj, diags, checks)
-    if any(k in payload for k in ("pbe", "isp", "zls_v2")):
-        validate_pbe_isp_zls(payload, diags, checks)
-    if any(k in payload for k in ("pds", "texstate")):
-        validate_pds_texstate(payload, diags, checks)
-    if "mmuv4" in payload:
-        validate_mmuv4(payload["mmuv4"], diags, checks)
+    if not isinstance(payload, dict):
+        _err(
+            diags,
+            "FREECS_INVALID_PAYLOAD",
+            f"payload must be a dict, got {type(payload).__name__}",
+            field="payload",
+        )
+        checks["payload_valid"] = False
+    else:
+        for sec in required_sections or ():
+            if sec not in payload:
+                _err(
+                    diags,
+                    "FREECS_MISSING_REQUIRED_SECTION",
+                    f"Missing required bundle section '{sec}'",
+                    field=sec,
+                )
+                checks[f"{sec}_present"] = False
 
-    if not checks:
-        _err(diags, "FREECS_EMPTY_PAYLOAD", "No recognized Volcanic command-stream sections in input")
+        if "fw_abi" in payload:
+            validate_fw_abi(payload["fw_abi"], diags, checks)
+        if "cdm" in payload:
+            cdm_obj = payload["cdm"]
+            if isinstance(cdm_obj, dict):
+                if "words" not in cdm_obj or cdm_obj["words"] is None:
+                    _err(diags, "CDM_MISSING_WORDS", "cdm dict missing 'words' field", field="cdm.words")
+                    checks["cdm_ok"] = False
+                else:
+                    validate_cdm_stream(
+                        cdm_obj["words"],
+                        diags,
+                        checks,
+                        require_terminate=bool(cdm_obj.get("require_terminate", True)),
+                        is_substream=bool(cdm_obj.get("is_substream", False)),
+                    )
+            elif isinstance(cdm_obj, (bytes, bytearray, list, tuple)):
+                validate_cdm_stream(cdm_obj, diags, checks)
+            else:
+                _err(
+                    diags,
+                    "CDM_INVALID_SECTION",
+                    f"cdm must be a dict or u32 stream, got {type(cdm_obj).__name__}",
+                    field="cdm",
+                )
+                checks["cdm_ok"] = False
+
+        if "dce" in payload:
+            dce_obj = payload["dce"]
+            if isinstance(dce_obj, dict):
+                if "qwords" not in dce_obj or dce_obj["qwords"] is None:
+                    _err(diags, "DCE_MISSING_QWORDS", "dce dict missing 'qwords' field", field="dce.qwords")
+                    checks["dce_ok"] = False
+                else:
+                    validate_dce_stream(
+                        dce_obj["qwords"],
+                        diags,
+                        checks,
+                        handle_entries=dce_obj.get("handle_entries"),
+                        draw_arg_descs=dce_obj.get("draw_arg_descs"),
+                        require_descriptors=True,
+                        require_terminate=bool(dce_obj.get("require_terminate", True)),
+                    )
+            elif isinstance(dce_obj, (bytes, bytearray, list, tuple)):
+                validate_dce_stream(dce_obj, diags, checks, require_descriptors=False)
+            else:
+                _err(
+                    diags,
+                    "DCE_INVALID_SECTION",
+                    f"dce must be a dict or u64 stream, got {type(dce_obj).__name__}",
+                    field="dce",
+                )
+                checks["dce_ok"] = False
+
+        if "ppp" in payload:
+            ppp_obj = payload["ppp"]
+            if isinstance(ppp_obj, dict):
+                if "words" not in ppp_obj or ppp_obj["words"] is None:
+                    _err(diags, "PPP_MISSING_WORDS", "ppp dict missing 'words' field", field="ppp.words")
+                    checks["ppp_ok"] = False
+                else:
+                    validate_ppp_state(
+                        ppp_obj["words"],
+                        diags,
+                        checks,
+                        pixel_shader_table=ppp_obj.get("pixel_shader_table"),
+                        require_descriptors=True,
+                    )
+            elif isinstance(ppp_obj, (bytes, bytearray, list, tuple)):
+                validate_ppp_state(ppp_obj, diags, checks, require_descriptors=False)
+            else:
+                _err(
+                    diags,
+                    "PPP_INVALID_SECTION",
+                    f"ppp must be a dict or u32 stream, got {type(ppp_obj).__name__}",
+                    field="ppp",
+                )
+                checks["ppp_ok"] = False
+
+        if any(k in payload for k in ("pbe", "isp", "zls_v2")):
+            validate_pbe_isp_zls(payload, diags, checks)
+        if any(k in payload for k in ("pds", "texstate")):
+            validate_pds_texstate(payload, diags, checks)
+        if "mmuv4" in payload:
+            validate_mmuv4(payload["mmuv4"], diags, checks)
+
+        if not checks:
+            _err(diags, "FREECS_EMPTY_PAYLOAD", "No recognized Volcanic command-stream sections in input")
 
     errors = [d for d in diags if d.severity == "error"]
     passed = len(errors) == 0

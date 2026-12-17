@@ -161,11 +161,17 @@ def main() -> int:
 
     if args.kind == "bundle":
         payload: Dict[str, Any] = json.loads(args.input.read_text())
+        verdict = validate_bundle(payload, workload=args.workload, target=args.target)
     else:
         raw = args.input.read_bytes()
         payload = {args.kind: raw}
+        verdict = validate_bundle(
+            payload,
+            workload=args.workload,
+            target=args.target,
+            required_sections=(args.kind,),
+        )
 
-    verdict = validate_bundle(payload, workload=args.workload, target=args.target)
     print(json.dumps(verdict, indent=2))
     return 0 if verdict["pass"] else 1
 

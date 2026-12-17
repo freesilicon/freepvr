@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 import struct
 import time
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -125,6 +126,45 @@ class SimResult:
     fault_reason: Optional[str]
     diagnostics: List[Diagnostic]
     state: "VolcanicUSCState"
+    pending_fences: Tuple[int, ...] = ()
+    written_spans: Tuple[Tuple[int, int], ...] = ()
+
+
+class _SimFault(Exception):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        offset: Optional[int] = None,
+        field: Optional[str] = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.offset = offset
+        self.field = field
+
+
+_UNFENCED_BANKS = frozenset(
+    {Bank.NONE, Bank.IMM, Bank.SC, Bank.DMA_GLOBAL, Bank.BIT_PRED_DST, Bank.EMC}
+)
+
+
+def _merge_written_spans(spans: Sequence[Tuple[int, int]]) -> Tuple[List[int], List[int]]:
+    valid = sorted((s, e) for s, e in spans if e > s)
+    if not valid:
+        return [], []
+    starts: List[int] = [valid[0][0]]
+    ends: List[int] = [valid[0][1]]
+    for s, e in valid[1:]:
+        if s <= ends[-1]:
+            if e > ends[-1]:
+                ends[-1] = e
+        else:
+            starts.append(s)
+            ends.append(e)
+    return starts, ends
 
 
 class VolcanicUSCState:
@@ -412,9 +452,32 @@ def simulate_words(
     halted = False
     fault_reason: Optional[str] = None
     warned_pcs: set[int] = set()
+    written_spans: List[Tuple[int, int]] = []
+    pending_reg_fences: Dict[Tuple[Bank, int], int] = {}
 
     # Latency weights in USC clock cycles (6 USCs @ 1 GHz, 128-wide wave)
     cycle_cost = 0
+
+    def _check_reg_fence(reg: Reg, offset: int, access: str, pc: int) -> None:
+        if not pending_reg_fences or reg.bank in _UNFENCED_BANKS:
+            return
+        key = (reg.bank, reg.index + offset)
+        if key in pending_reg_fences:
+            f_id = pending_reg_fences[key]
+            raise _SimFault(
+                "USC_DMA_FENCE_HAZARD",
+                f"Register {Reg(reg.bank, reg.index + offset)} {access} before pending fence {f_id} cleared at @{pc}",
+                offset=pc * 4,
+                field="fence_wait",
+            )
+
+    def _read_reg(reg: Reg, lane: int, offset: int = 0) -> int:
+        _check_reg_fence(reg, offset, "read", inst.pc)
+        return state.read_reg(reg, lane, offset)
+
+    def _write_reg(reg: Reg, lane: int, val: int, offset: int = 0) -> None:
+        _check_reg_fence(reg, offset, "written", inst.pc)
+        state.write_reg(reg, lane, val, offset)
 
     try:
         while idx < len(insts):
@@ -431,14 +494,49 @@ def simulate_words(
 
             # Handle inline fence_wait scoreboard clear
             fw = int(f.get("fence_wait", 0))
+            if fam in ("CTRL", "CTRL_BP") and fw == 3:
+                raise _SimFault(
+                    "USC_CTRL_FW3_FORBIDDEN",
+                    f"{fam} fence_wait=3 is forbidden at @{inst.pc}",
+                    offset=inst.pc * 4,
+                    field="fence_wait",
+                )
             if fw:
-                state.fences_pending.discard(fw)
+                for counter in (1, 2):
+                    if fw & counter:
+                        state.fences_pending.discard(counter)
+                if pending_reg_fences:
+                    for reg_key in [k for k, c in pending_reg_fences.items() if c in (1, 2) and (fw & c)]:
+                        del pending_reg_fences[reg_key]
                 cycle_cost += 4
+
+            is_ctrl_end = fam == "CTRL" and int(f.get("op", -1)) == CtrlOp.END
+            if fam not in ("DMA", "CTRL_BP") and not is_ctrl_end:
+                fset_non_dma = int(f.get("fence_set", 0))
+                if fset_non_dma:
+                    state.fences_pending.add(fset_non_dma)
 
             if fam == "CTRL":
                 cycle_cost += 2
                 op = int(f["op"])
                 if op == CtrlOp.END:
+                    fset_end = int(f.get("fence_set", 0))
+                    if fset_end:
+                        state.fences_pending.add(fset_end)
+                    if state.fences_pending:
+                        raise _SimFault(
+                            "USC_PENDING_FENCE_AT_END",
+                            f"CTRL.END reached with pending fences {sorted(state.fences_pending)} at @{inst.pc}",
+                            offset=inst.pc * 4,
+                            field="fence_wait",
+                        )
+                    if state.mutex_locked:
+                        raise _SimFault(
+                            "USC_LOCKED_MUTEX_AT_END",
+                            f"CTRL.END reached with locked mutexes {sorted(state.mutex_locked)} at @{inst.pc}",
+                            offset=inst.pc * 4,
+                            field="mutex_id",
+                        )
                     halted = True
                     break
                 if op == CtrlOp.NOP:
@@ -499,9 +597,11 @@ def simulate_words(
                 raise ValueError(f"Unsupported CTRL op={op} at @{inst.pc}")
 
             elif fam == "CTRL_BP":
-                halted = True
-                diags.append(Diagnostic(code="USC_BREAKPOINT", severity="info", message=f"CTRL.BREAKPOINT at @{inst.pc}", offset=inst.pc * 4))
-                break
+                raise _SimFault(
+                    "USC_BREAKPOINT",
+                    f"CTRL.BREAKPOINT at @{inst.pc}",
+                    offset=inst.pc * 4,
+                )
 
             elif fam == "COND":
                 cycle_cost += 2
@@ -562,20 +662,20 @@ def simulate_words(
                 lanes = state.active_lanes(int(f["cc"]))
                 for lane in lanes:
                     if rf == IntResFmt.BITS64 and mode == IntAluMode.ALU and op == IntOp.IADD:
-                        lo0 = state.read_reg(s0, lane, 0)
-                        hi0 = state.read_reg(s0, lane, 1) if s0f in (IntFmt.U64, IntFmt.S64) else (0xFFFFFFFF if (is_signed0 and (lo0 & 0x80000000)) else 0)
+                        lo0 = _read_reg(s0, lane, 0)
+                        hi0 = _read_reg(s0, lane, 1) if s0f in (IntFmt.U64, IntFmt.S64) else (0xFFFFFFFF if (is_signed0 and (lo0 & 0x80000000)) else 0)
                         v0_64 = lo0 | (hi0 << 32)
-                        lo1 = state.read_reg(s1, lane, 0)
-                        hi1 = state.read_reg(s1, lane, 1) if s1f in (IntFmt.U64, IntFmt.S64) else (0xFFFFFFFF if (is_signed1 and (lo1 & 0x80000000)) else 0)
+                        lo1 = _read_reg(s1, lane, 0)
+                        hi1 = _read_reg(s1, lane, 1) if s1f in (IntFmt.U64, IntFmt.S64) else (0xFFFFFFFF if (is_signed1 and (lo1 & 0x80000000)) else 0)
                         v1_64 = lo1 | (hi1 << 32)
                         res64 = (v0_64 + v1_64) & U64_MASK
-                        state.write_reg(d0, lane, res64 & U32_MASK, 0)
-                        state.write_reg(d0, lane, (res64 >> 32) & U32_MASK, 1)
+                        _write_reg(d0, lane, res64 & U32_MASK, 0)
+                        _write_reg(d0, lane, (res64 >> 32) & U32_MASK, 1)
                         continue
 
-                    a = state.read_reg(s0, lane)
-                    b = state.read_reg(s1, lane)
-                    c = state.read_reg(s2, lane)
+                    a = _read_reg(s0, lane)
+                    b = _read_reg(s1, lane)
+                    c = _read_reg(s2, lane)
                     if is_signed0:
                         a_s = _u32_to_i32(a)
                         if s0_abs:
@@ -610,9 +710,9 @@ def simulate_words(
                             pred = a_val <= b_val
                         else:
                             raise ValueError(f"Unsupported INT CMP op={op} at @{inst.pc}")
-                        state.write_reg(d1, lane, 1 if pred else 0)
+                        _write_reg(d1, lane, 1 if pred else 0)
                         if d0.bank != Bank.NONE:
-                            state.write_reg(d0, lane, U32_MASK if pred else 0)
+                            _write_reg(d0, lane, U32_MASK if pred else 0)
                     elif mode == IntAluMode.MINMAX:
                         if op == IntOp.EQ_OR_MAX:
                             res = max(a_val, b_val)
@@ -620,7 +720,7 @@ def simulate_words(
                             res = min(a_val, b_val)
                         else:
                             raise ValueError(f"Unsupported INT MINMAX op={op} at @{inst.pc}")
-                        state.write_reg(d0, lane, res & U32_MASK)
+                        _write_reg(d0, lane, res & U32_MASK)
                     else:  # ALU
                         if op == IntOp.IMOV or op == IntOp.MOV_OR_TIMER:
                             res = a_val
@@ -634,10 +734,10 @@ def simulate_words(
                         else:
                             raise ValueError(f"Unsupported INT ALU op={op} at @{inst.pc}")
                         if rf == IntResFmt.BITS64:
-                            state.write_reg(d0, lane, res & U32_MASK, 0)
-                            state.write_reg(d0, lane, (res >> 32) & U32_MASK, 1)
+                            _write_reg(d0, lane, res & U32_MASK, 0)
+                            _write_reg(d0, lane, (res >> 32) & U32_MASK, 1)
                         else:
-                            state.write_reg(d0, lane, res & U32_MASK)
+                            _write_reg(d0, lane, res & U32_MASK)
                 idx += 1
                 continue
 
@@ -653,15 +753,15 @@ def simulate_words(
                 lanes = state.active_lanes(int(f["cc"]))
 
                 for lane in lanes:
-                    v0 = _u32_to_f32(state.read_reg(s0, lane))
+                    v0 = _u32_to_f32(_read_reg(s0, lane))
                     if f["src0_abs"]:
                         v0 = abs(v0)
                     if f["src0_neg"]:
                         v0 = -v0
                     if f["src0_flr"]:
                         v0 = math.floor(v0)
-                    v1 = _u32_to_f32(state.read_reg(s1, lane))
-                    v2 = _u32_to_f32(state.read_reg(s2, lane))
+                    v1 = _u32_to_f32(_read_reg(s1, lane))
+                    v2 = _u32_to_f32(_read_reg(s2, lane))
                     if f["src2_abs"]:
                         v2 = abs(v2)
                     if f["src2_neg"]:
@@ -713,9 +813,9 @@ def simulate_words(
                     if sat:
                         res_f = 0.0 if (math.isnan(res_f) or res_f < 0.0) else (1.0 if res_f > 1.0 else res_f)
                     bits = _f32_to_u32(res_f)
-                    state.write_reg(d0, lane, bits)
+                    _write_reg(d0, lane, bits)
                     if d1.bank != Bank.NONE:
-                        state.write_reg(d1, lane, bits)
+                        _write_reg(d1, lane, bits)
                 idx += 1
                 continue
 
@@ -728,7 +828,7 @@ def simulate_words(
                 d = f["dst"]  # type: ignore[assignment]
                 s = f["src"]  # type: ignore[assignment]
                 for lane in state.active_lanes(int(f["cc"])):
-                    v = _u32_to_f32(state.read_reg(s, lane))
+                    v = _u32_to_f32(_read_reg(s, lane))
                     if f["src_abs"]:
                         v = abs(v)
                     if f["src_neg"]:
@@ -749,7 +849,7 @@ def simulate_words(
                         r = math.atan(v)
                     else:
                         raise ValueError(f"Unsupported AF32 op={op} at @{inst.pc}")
-                    state.write_reg(d, lane, _f32_to_u32(r))
+                    _write_reg(d, lane, _f32_to_u32(r))
                 idx += 1
                 continue
 
@@ -788,14 +888,14 @@ def simulate_words(
                     )
 
                 for lane in state.active_lanes(int(f["cc"])):
-                    a0 = state.read_reg(s0, lane)
-                    a1 = state.read_reg(s1, lane)
-                    a2 = state.read_reg(s2, lane)
-                    a3 = state.read_reg(s3, lane)
+                    a0 = _read_reg(s0, lane)
+                    a1 = _read_reg(s1, lane)
+                    a2 = _read_reg(s2, lane)
+                    a3 = _read_reg(s3, lane)
                     p0_b = state.pred[0][lane] if f["use_lut32"] else 0
                     lut_out = _eval_lut5(lut, a0, a1, a2, a3, p0_b)
                     out_v = _apply_bit_post_shift(sh_c, lut_out, a2) if sh_c else lut_out
-                    state.write_reg(d0, lane, out_v)
+                    _write_reg(d0, lane, out_v)
                 idx += 1
                 continue
 
@@ -804,12 +904,12 @@ def simulate_words(
                 src: Reg = f["src"]  # type: ignore[assignment]
                 dst: Reg = f["dst"]  # type: ignore[assignment]
                 bst: Reg = f["bst_len"]  # type: ignore[assignment]
-                cnt = bst.index if bst.bank == Bank.IMM else max(1, state.read_reg(bst, 0))
+                cnt = bst.index if bst.bank == Bank.IMM else max(1, _read_reg(bst, 0))
                 cnt = max(1, cnt)
                 for lane in state.active_lanes(int(f["cc"])):
                     for k in range(cnt):
-                        v = state.read_reg(src, lane, k)
-                        state.write_reg(dst, lane, v, k)
+                        v = _read_reg(src, lane, k)
+                        _write_reg(dst, lane, v, k)
                 idx += 1
                 continue
 
@@ -819,9 +919,9 @@ def simulate_words(
                 s0_signed = sm in (1, 2)
                 s1_signed = sm in (1, 3)
                 for lane in state.active_lanes(int(f["cc"])):
-                    a = state.read_reg(f["src0"], lane)  # type: ignore[arg-type]
-                    b = state.read_reg(f["src1"], lane)  # type: ignore[arg-type]
-                    c = state.read_reg(f["src2"], lane)  # type: ignore[arg-type]
+                    a = _read_reg(f["src0"], lane)  # type: ignore[arg-type]
+                    b = _read_reg(f["src1"], lane)  # type: ignore[arg-type]
+                    c = _read_reg(f["src2"], lane)  # type: ignore[arg-type]
                     acc = c
                     for bi in range(4):
                         x = (a >> (bi * 8)) & 0xFF
@@ -831,7 +931,7 @@ def simulate_words(
                         if s1_signed and y >= 128:
                             y -= 256
                         acc = (acc + x * y) & U32_MASK
-                    state.write_reg(f["dst0"], lane, acc)  # type: ignore[arg-type]
+                    _write_reg(f["dst0"], lane, acc)  # type: ignore[arg-type]
                 idx += 1
                 continue
 
@@ -839,11 +939,16 @@ def simulate_words(
                 cycle_cost += 24
                 op = int(f["op"])
                 fset = int(f["fence_set"])
-                if fset:
-                    state.fences_pending.add(fset)
-                if op in (DmaOp.MEMBARRIER0, DmaOp.MEMBARRIER1, DmaOp.MEMBARRIER2, DmaOp.MEMBARRIER3, DmaOp.IDF):
-                    if op == DmaOp.IDF:
-                        state.fences_pending.clear()
+                if op == DmaOp.IDF:
+                    state.fences_pending.clear()
+                    pending_reg_fences.clear()
+                    if fset:
+                        state.fences_pending.add(fset)
+                    idx += 1
+                    continue
+                if op in (DmaOp.MEMBARRIER0, DmaOp.MEMBARRIER1, DmaOp.MEMBARRIER2, DmaOp.MEMBARRIER3):
+                    if fset:
+                        state.fences_pending.add(fset)
                     idx += 1
                     continue
 
@@ -858,57 +963,79 @@ def simulate_words(
                     raise ValueError(f"DMA.ADDR_BASE SH register {addr_base} violates 2-reg even alignment at @{inst.pc}")
 
                 nbytes = 2048 if (burst_reg.bank == Bank.IMM and burst_reg.index == 0) else (
-                    burst_reg.index if burst_reg.bank == Bank.IMM else state.read_reg(burst_reg, 0)
+                    burst_reg.index if burst_reg.bank == Bank.IMM else _read_reg(burst_reg, 0)
                 )
+                if nbytes <= 0:
+                    raise _SimFault(
+                        "USC_DMA_INVALID_SIZE",
+                        f"DMA {DmaOp(op).name} requires nbytes > 0 (got {nbytes}) at @{inst.pc}",
+                        offset=inst.pc * 4,
+                        field="burst_bytes",
+                    )
                 ndwords = max(1, (nbytes + 3) // 4)
+                lanes = state.active_lanes(int(f["cc"]))
 
-                for lane in state.active_lanes(int(f["cc"])):
-                    lo = state.read_reg(addr_base, lane, 0)
-                    hi = state.read_reg(addr_base, lane, 1) if addr_base.bank not in (Bank.NONE, Bank.DMA_GLOBAL) else 0
+                for lane in lanes:
+                    lo = _read_reg(addr_base, lane, 0)
+                    hi = _read_reg(addr_base, lane, 1) if addr_base.bank not in (Bank.NONE, Bank.DMA_GLOBAL) else 0
                     va = lo | (hi << 32)
                     if addr_off.bank != Bank.NONE:
-                        va = (va + state.read_reg(addr_off, lane)) & U64_MASK
+                        va = (va + _read_reg(addr_off, lane)) & U64_MASK
 
                     if op == DmaOp.LD:
                         raw_b = state.mem.read_bytes(va, nbytes)
                         for k in range(ndwords):
                             chunk = raw_b[k * 4 : (k + 1) * 4].ljust(4, b"\x00")
-                            state.write_reg(dst_reg, lane, struct.unpack("<I", chunk)[0], k)
+                            _write_reg(dst_reg, lane, struct.unpack("<I", chunk)[0], k)
                     elif op == DmaOp.ST:
                         out_b = bytearray()
                         for k in range(ndwords):
-                            out_b.extend(struct.pack("<I", state.read_reg(data_reg, lane, k)))
+                            out_b.extend(struct.pack("<I", _read_reg(data_reg, lane, k)))
                         state.mem.write_bytes(va, bytes(out_b[:nbytes]))
+                        written_spans.append((va, va + nbytes))
                     elif op == DmaOp.ATOM32:
                         aop = int(f["atomop"])
                         old = state.mem.read_u32(va)
                         if aop == AtomOp.CMPXCHG:
-                            cmp_v = state.read_reg(data_reg, lane, 0)
-                            swp_v = state.read_reg(data_reg, lane, 1)
+                            cmp_v = _read_reg(data_reg, lane, 0)
+                            swp_v = _read_reg(data_reg, lane, 1)
                             new = _apply_atomic(aop, old, swp_v, cmp_v, 32)
                         else:
-                            new = _apply_atomic(aop, old, state.read_reg(data_reg, lane, 0), 0, 32)
+                            new = _apply_atomic(aop, old, _read_reg(data_reg, lane, 0), 0, 32)
                         state.mem.write_u32(va, new)
+                        written_spans.append((va, va + 4))
                         if dst_reg.bank != Bank.NONE:
-                            state.write_reg(dst_reg, lane, old)
+                            _write_reg(dst_reg, lane, old)
                     elif op == DmaOp.ATOM64:
                         aop = int(f["atomop"])
                         old = state.mem.read_u64(va)
-                        v_lo = state.read_reg(data_reg, lane, 0)
-                        v_hi = state.read_reg(data_reg, lane, 1)
+                        v_lo = _read_reg(data_reg, lane, 0)
+                        v_hi = _read_reg(data_reg, lane, 1)
                         val64 = v_lo | (v_hi << 32)
                         if aop == AtomOp.CMPXCHG:
-                            s_lo = state.read_reg(data_reg, lane, 2)
-                            s_hi = state.read_reg(data_reg, lane, 3)
+                            s_lo = _read_reg(data_reg, lane, 2)
+                            s_hi = _read_reg(data_reg, lane, 3)
                             new = _apply_atomic(aop, old, s_lo | (s_hi << 32), val64, 64)
                         else:
                             new = _apply_atomic(aop, old, val64, 0, 64)
                         state.mem.write_u64(va, new)
+                        written_spans.append((va, va + 8))
                         if dst_reg.bank != Bank.NONE:
-                            state.write_reg(dst_reg, lane, old & U32_MASK, 0)
-                            state.write_reg(dst_reg, lane, (old >> 32) & U32_MASK, 1)
+                            _write_reg(dst_reg, lane, old & U32_MASK, 0)
+                            _write_reg(dst_reg, lane, (old >> 32) & U32_MASK, 1)
                     else:
                         raise ValueError(f"Unsupported DMA op={op} at @{inst.pc}")
+
+                if fset != 0:
+                    state.fences_pending.add(fset)
+                elif lanes:
+                    state.fences_pending.add(0)
+
+                if lanes and op in (DmaOp.LD, DmaOp.ATOM32, DmaOp.ATOM64) and dst_reg.bank != Bank.NONE:
+                    reg_cnt = ndwords if op == DmaOp.LD else (1 if op == DmaOp.ATOM32 else 2)
+                    for k in range(reg_cnt):
+                        pending_reg_fences[(dst_reg.bank, dst_reg.index + k)] = fset
+
                 idx += 1
                 continue
 
@@ -919,6 +1046,17 @@ def simulate_words(
             fault_reason = "USC_MISSING_CTRL_END: shader fell off end without CTRL.END"
             diags.append(Diagnostic(code="USC_MISSING_CTRL_END", severity="error", message=fault_reason))
 
+    except _SimFault as exc:
+        fault_reason = f"{exc.code}: {exc.message}" if not exc.message.startswith(f"{exc.code}:") else exc.message
+        diags.append(
+            Diagnostic(
+                code=exc.code,
+                severity="error",
+                message=exc.message,
+                offset=exc.offset,
+                field=exc.field,
+            )
+        )
     except Exception as exc:
         fault_reason = f"USC_EXEC_FAULT: {exc}"
         diags.append(Diagnostic(code="USC_EXEC_FAULT", severity="error", message=str(exc)))
@@ -939,6 +1077,8 @@ def simulate_words(
         fault_reason=fault_reason,
         diagnostics=diags,
         state=state,
+        pending_fences=tuple(sorted(state.fences_pending)),
+        written_spans=tuple(written_spans),
     )
 
 
@@ -962,78 +1102,172 @@ def evaluate_compute_shader(
     diags = list(sim.diagnostics)
     passed = sim.passed
     fault_reason = sim.fault_reason
-    nmse: Optional[float] = 0.0 if passed else None
-    max_abs_err: Optional[float] = 0.0 if passed else None
+    nmse: Optional[float] = None
+    max_abs_err: Optional[float] = None
     mismatches = 0
+    unwritten_lanes = 0
     first_mismatches: List[Dict[str, Any]] = []
 
-    if passed and ssbo_va is not None and expected_u32 is not None:
-        sq_err = 0.0
-        sq_ref = 0.0
-        max_e = 0.0
-        for i, exp in enumerate(expected_u32):
-            got = st.mem.read_u32(ssbo_va + i * 4)
-            diff = abs(int(got) - int(exp))
-            sq_err += float(diff * diff)
-            sq_ref += float(int(exp) * int(exp))
-            if diff > max_e:
-                max_e = float(diff)
-            if got != (exp & U32_MASK):
-                mismatches += 1
-                if len(first_mismatches) < 4:
-                    first_mismatches.append({"lane": i, "got": f"0x{got:08x}", "expected": f"0x{exp:08x}"})
-        nmse = sq_err / max(1.0, sq_ref)
-        max_abs_err = max_e
-        if mismatches > 0:
-            passed = False
-            fault_reason = f"USC_SSBO_MISMATCH: {mismatches}/{len(expected_u32)} u32 lanes mismatched (max_abs_err={max_e:g})"
-            diags.append(
-                Diagnostic(
-                    code="USC_SSBO_MISMATCH",
-                    severity="error",
-                    message=f"{fault_reason}; sample={first_mismatches}",
-                    field="ssbo_u32",
-                )
-            )
+    def _fail_eval(code: str, msg: str, *, field: Optional[str] = None) -> None:
+        nonlocal passed, fault_reason, nmse, max_abs_err
+        passed = False
+        nmse = None
+        max_abs_err = None
+        fault_reason = f"{code}: {msg}"
+        diags.append(Diagnostic(code=code, severity="error", message=msg, field=field))
 
-    elif passed and ssbo_va is not None and expected_f32 is not None:
-        sq_err = 0.0
-        sq_ref = 0.0
-        max_e = 0.0
-        for i, exp in enumerate(expected_f32):
-            got = _u32_to_f32(st.mem.read_u32(ssbo_va + i * 4))
-            if math.isnan(got) or math.isinf(got):
-                mismatches += 1
-                max_e = float("inf")
-                if len(first_mismatches) < 4:
-                    first_mismatches.append({"lane": i, "got": str(got), "expected": exp})
-                continue
-            diff = abs(got - float(exp))
-            sq_err += diff * diff
-            sq_ref += float(exp) * float(exp)
-            if diff > max_e:
-                max_e = diff
-            if diff > f32_tol:
-                mismatches += 1
-                if len(first_mismatches) < 4:
-                    first_mismatches.append({"lane": i, "got": got, "expected": float(exp)})
-        if math.isinf(max_e):
-            nmse = None
-            max_abs_err = None
-        else:
-            nmse = sq_err / max(1e-12, sq_ref)
-            max_abs_err = max_e
-        if mismatches > 0:
-            passed = False
-            fault_reason = f"USC_SSBO_MISMATCH: {mismatches}/{len(expected_f32)} f32 lanes mismatched (max_abs_err={max_e})"
-            diags.append(
-                Diagnostic(
-                    code="USC_SSBO_MISMATCH",
-                    severity="error",
-                    message=f"{fault_reason}; sample={first_mismatches}",
-                    field="ssbo_f32",
-                )
+    if passed:
+        if expected_u32 is not None and expected_f32 is not None:
+            _fail_eval(
+                "USC_AMBIGUOUS_EXPECTED_OUTPUT",
+                "Both expected_u32 and expected_f32 were provided",
+                field="expected",
             )
+        elif ssbo_va is None or (expected_u32 is None and expected_f32 is None):
+            _fail_eval(
+                "USC_UNVERIFIED_OUTPUT",
+                "Output verification requires ssbo_va and expected_u32 or expected_f32",
+                field="ssbo_va",
+            )
+        elif isinstance(ssbo_va, bool) or not isinstance(ssbo_va, int) or ssbo_va < 0:
+            _fail_eval(
+                "USC_INVALID_REFERENCE",
+                f"ssbo_va must be a non-negative int (got {ssbo_va!r})",
+                field="ssbo_va",
+            )
+        elif expected_f32 is not None and (
+            isinstance(f32_tol, bool)
+            or not isinstance(f32_tol, (int, float))
+            or not math.isfinite(float(f32_tol))
+            or float(f32_tol) < 0.0
+        ):
+            _fail_eval(
+                "USC_INVALID_REFERENCE",
+                f"f32_tol must be a finite number >= 0 (got {f32_tol!r})",
+                field="f32_tol",
+            )
+        else:
+            expected_seq: Sequence[Any] = expected_u32 if expected_u32 is not None else expected_f32  # type: ignore[assignment]
+            if len(expected_seq) == 0:
+                _fail_eval(
+                    "USC_EMPTY_EXPECTED_OUTPUT",
+                    "Expected output sequence must be non-empty",
+                    field="expected_u32" if expected_u32 is not None else "expected_f32",
+                )
+            else:
+                ref_ok = True
+                if expected_u32 is not None:
+                    for idx_ref, exp in enumerate(expected_u32):
+                        if isinstance(exp, bool) or not isinstance(exp, int) or not (0 <= exp <= U32_MASK):
+                            _fail_eval(
+                                "USC_INVALID_REFERENCE",
+                                f"expected_u32[{idx_ref}]={exp!r} is not an int in [0, 0xffffffff]",
+                                field="expected_u32",
+                            )
+                            ref_ok = False
+                            break
+                else:
+                    assert expected_f32 is not None
+                    for idx_ref, exp in enumerate(expected_f32):
+                        if isinstance(exp, bool) or not isinstance(exp, (int, float)) or not math.isfinite(float(exp)):
+                            _fail_eval(
+                                "USC_INVALID_REFERENCE",
+                                f"expected_f32[{idx_ref}]={exp!r} is not a finite number",
+                                field="expected_f32",
+                            )
+                            ref_ok = False
+                            break
+
+                if ref_ok:
+                    span_starts, span_ends = _merge_written_spans(sim.written_spans)
+                    unwritten_sample: List[int] = []
+                    for i in range(len(expected_seq)):
+                        lo = ssbo_va + i * 4
+                        hi = lo + 4
+                        s_idx = bisect_right(span_starts, lo) - 1
+                        if s_idx < 0 or span_ends[s_idx] < hi:
+                            unwritten_lanes += 1
+                            if len(unwritten_sample) < 4:
+                                unwritten_sample.append(i)
+                    if unwritten_lanes > 0:
+                        _fail_eval(
+                            "USC_UNWRITTEN_OUTPUT",
+                            f"{unwritten_lanes}/{len(expected_seq)} expected SSBO lanes were not written during this run (sample_lanes={unwritten_sample})",
+                            field="ssbo_va",
+                        )
+                    elif expected_u32 is not None:
+                        try:
+                            sq_err = 0.0
+                            sq_ref = 0.0
+                            max_e = 0.0
+                            for i, exp in enumerate(expected_u32):
+                                got = st.mem.read_u32(ssbo_va + i * 4)
+                                diff = abs(int(got) - int(exp))
+                                sq_err += float(diff * diff)
+                                sq_ref += float(int(exp) * int(exp))
+                                if diff > max_e:
+                                    max_e = float(diff)
+                                if got != (exp & U32_MASK):
+                                    mismatches += 1
+                                    if len(first_mismatches) < 4:
+                                        first_mismatches.append({"lane": i, "got": f"0x{got:08x}", "expected": f"0x{exp:08x}"})
+                            nmse = sq_err / max(1.0, sq_ref)
+                            max_abs_err = max_e
+                            if mismatches > 0:
+                                passed = False
+                                fault_reason = f"USC_SSBO_MISMATCH: {mismatches}/{len(expected_u32)} u32 lanes mismatched (max_abs_err={max_e:g})"
+                                diags.append(
+                                    Diagnostic(
+                                        code="USC_SSBO_MISMATCH",
+                                        severity="error",
+                                        message=f"{fault_reason}; sample={first_mismatches}",
+                                        field="ssbo_u32",
+                                    )
+                                )
+                        except MemoryError as exc:
+                            _fail_eval("USC_SSBO_UNMAPPED", str(exc), field="ssbo_va")
+                    else:
+                        assert expected_f32 is not None
+                        try:
+                            sq_err = 0.0
+                            sq_ref = 0.0
+                            max_e = 0.0
+                            for i, exp in enumerate(expected_f32):
+                                got = _u32_to_f32(st.mem.read_u32(ssbo_va + i * 4))
+                                if math.isnan(got) or math.isinf(got):
+                                    mismatches += 1
+                                    max_e = float("inf")
+                                    if len(first_mismatches) < 4:
+                                        first_mismatches.append({"lane": i, "got": str(got), "expected": exp})
+                                    continue
+                                diff = abs(got - float(exp))
+                                sq_err += diff * diff
+                                sq_ref += float(exp) * float(exp)
+                                if diff > max_e:
+                                    max_e = diff
+                                if diff > f32_tol:
+                                    mismatches += 1
+                                    if len(first_mismatches) < 4:
+                                        first_mismatches.append({"lane": i, "got": got, "expected": float(exp)})
+                            if math.isinf(max_e):
+                                nmse = None
+                                max_abs_err = None
+                            else:
+                                nmse = sq_err / max(1e-12, sq_ref)
+                                max_abs_err = max_e
+                            if mismatches > 0:
+                                passed = False
+                                fault_reason = f"USC_SSBO_MISMATCH: {mismatches}/{len(expected_f32)} f32 lanes mismatched (max_abs_err={max_e})"
+                                diags.append(
+                                    Diagnostic(
+                                        code="USC_SSBO_MISMATCH",
+                                        severity="error",
+                                        message=f"{fault_reason}; sample={first_mismatches}",
+                                        field="ssbo_f32",
+                                    )
+                                )
+                        except MemoryError as exc:
+                            _fail_eval("USC_SSBO_UNMAPPED", str(exc), field="ssbo_va")
 
     eval_ms = (time.perf_counter() - t0) * 1000.0
     checks: Dict[str, Any] = {
@@ -1047,6 +1281,8 @@ def evaluate_compute_shader(
         "wg_barriers": st.wg_barriers,
         "inst_histogram": sim.inst_counts,
         "ssbo_mismatches": mismatches,
+        "pending_fences": list(sim.pending_fences),
+        "unwritten_output_lanes": unwritten_lanes,
     }
     if first_mismatches:
         checks["first_mismatches"] = first_mismatches
