@@ -1,0 +1,1798 @@
+{
+  "schema": "freepvr-volcanic-provenance-manifest-v1",
+  "zero_v_bin_entries": true,
+  "summary": {
+    "capture_file_count": 470,
+    "isa_families_observed": [
+      "AF32",
+      "BIT_LUT16",
+      "CTRL",
+      "CTRL_BP",
+      "DMA",
+      "DOT8",
+      "EMI",
+      "FOP",
+      "INT",
+      "ITR",
+      "MOV",
+      "PSB_WR",
+      "SMP",
+      "TAP"
+    ],
+    "canonical_banks_observed": [
+      "CF",
+      "IMM",
+      "INTERNAL",
+      "NONE",
+      "SC",
+      "SH",
+      "SLOT",
+      "TEMP",
+      "VI"
+    ],
+    "sc_table_total": 128,
+    "sc_table_tagged": 128,
+    "fop_tst_total": 8,
+    "fop_tst_tagged": 8,
+    "conv_fmt_total": 44,
+    "conv_fmt_vprobe_tagged": 14,
+    "conv_fmt_total_tagged": 44,
+    "hw_formats_verified": true
+  },
+  "isa_families": {
+    "AF32": [
+      "af32_cos",
+      "af32_cos_abs",
+      "af32_cos_neg",
+      "af32_sin",
+      "af32_sin_abs",
+      "af32_sin_neg"
+    ],
+    "BIT_LUT16": [
+      "bit_3in_mux",
+      "bit_and",
+      "bit_bfi",
+      "bit_ibfe",
+      "bit_or",
+      "bit_ubfe",
+      "bit_xor",
+      "conv_img_r11f_g11f_b10f"
+    ],
+    "CTRL": [
+      "af32_cos",
+      "af32_cos_abs",
+      "af32_cos_neg",
+      "af32_sin",
+      "af32_sin_abs",
+      "af32_sin_neg",
+      "bit_3in_mux",
+      "bit_and"
+    ],
+    "CTRL_BP": [
+      "gfx_vtx_r16g16_snorm",
+      "gfx_vtx_r16g16_sscaled",
+      "gfx_vtx_r16g16_unorm",
+      "gfx_vtx_r16g16_uscaled"
+    ],
+    "DMA": [
+      "af32_cos",
+      "af32_cos_abs",
+      "af32_cos_neg",
+      "af32_sin",
+      "af32_sin_abs",
+      "af32_sin_neg",
+      "bit_3in_mux",
+      "bit_and"
+    ],
+    "DOT8": [
+      "gfx_vtx_a2b10g10r10_snorm",
+      "gfx_vtx_a2b10g10r10_sscaled",
+      "gfx_vtx_a2b10g10r10_uscaled",
+      "gfx_vtx_b10g11r11_ufloat",
+      "gfx_vtx_r16g16_sfloat",
+      "gfx_vtx_r16g16_sscaled",
+      "gfx_vtx_r16g16_uscaled",
+      "gfx_vtx_r8g8b8a8_sscaled"
+    ],
+    "EMI": [
+      "gfx_vtx_a2b10g10r10_snorm",
+      "gfx_vtx_a2b10g10r10_sscaled",
+      "gfx_vtx_a2b10g10r10_unorm",
+      "gfx_vtx_a2b10g10r10_uscaled",
+      "gfx_vtx_b10g11r11_ufloat",
+      "gfx_vtx_r16g16_sfloat",
+      "gfx_vtx_r16g16_sint",
+      "gfx_vtx_r16g16_snorm"
+    ],
+    "FOP": [
+      "af32_cos",
+      "af32_cos_abs",
+      "af32_cos_neg",
+      "af32_sin",
+      "af32_sin_abs",
+      "af32_sin_neg",
+      "conv_img_r11f_g11f_b10f",
+      "conv_img_rgb10_a2"
+    ],
+    "INT": [
+      "af32_cos",
+      "af32_cos_abs",
+      "af32_cos_neg",
+      "af32_sin",
+      "af32_sin_abs",
+      "af32_sin_neg",
+      "bit_3in_mux",
+      "bit_and"
+    ],
+    "ITR": [
+      "gfx_vtx_a2b10g10r10_unorm",
+      "gfx_vtx_r8g8b8a8_unorm"
+    ],
+    "MOV": [
+      "conv_img_r11f_g11f_b10f",
+      "conv_img_rgb10_a2",
+      "conv_img_rgba16",
+      "conv_img_rgba16_snorm",
+      "conv_img_rgba16f",
+      "conv_img_rgba16ui",
+      "conv_img_rgba8",
+      "conv_img_rgba8_snorm"
+    ],
+    "PSB_WR": [
+      "gfx_vtx_a2b10g10r10_snorm",
+      "gfx_vtx_a2b10g10r10_sscaled",
+      "gfx_vtx_a2b10g10r10_unorm",
+      "gfx_vtx_a2b10g10r10_uscaled",
+      "gfx_vtx_b10g11r11_ufloat",
+      "gfx_vtx_r16g16_sfloat",
+      "gfx_vtx_r16g16_sint",
+      "gfx_vtx_r16g16_snorm"
+    ],
+    "SMP": [
+      "smp_texelfetch_const_lod",
+      "smp_texelfetch_dyn_lod"
+    ],
+    "TAP": [
+      "conv_img_r11f_g11f_b10f",
+      "conv_img_rgb10_a2",
+      "conv_img_rgba16",
+      "conv_img_rgba16_snorm",
+      "conv_img_rgba16f",
+      "conv_img_rgba16ui",
+      "conv_img_rgba8",
+      "conv_img_rgba8_snorm"
+    ]
+  },
+  "canonical_banks": {
+    "CF": [
+      "gfx_vtx_r16g16_sint",
+      "gfx_vtx_r16g16_uint",
+      "gfx_vtx_r8g8b8a8_sint",
+      "gfx_vtx_r8g8b8a8_uint"
+    ],
+    "IMM": [
+      "gfx_vtx_a2b10g10r10_snorm",
+      "gfx_vtx_a2b10g10r10_sscaled",
+      "gfx_vtx_a2b10g10r10_unorm",
+      "gfx_vtx_a2b10g10r10_uscaled",
+      "gfx_vtx_b10g11r11_ufloat",
+      "gfx_vtx_r16g16_sfloat",
+      "gfx_vtx_r16g16_sint",
+      "gfx_vtx_r16g16_snorm"
+    ],
+    "INTERNAL": [
+      "bit_bfi",
+      "bit_ibfe",
+      "bit_ubfe",
+      "conv_pck_s32_rn",
+      "conv_pck_u32_rn",
+      "gfx_vtx_a2b10g10r10_snorm",
+      "gfx_vtx_a2b10g10r10_sscaled",
+      "gfx_vtx_a2b10g10r10_unorm"
+    ],
+    "NONE": [
+      "af32_cos",
+      "af32_cos_abs",
+      "af32_cos_neg",
+      "af32_sin",
+      "af32_sin_abs",
+      "af32_sin_neg",
+      "bit_3in_mux",
+      "bit_and"
+    ],
+    "SC": [
+      "af32_cos",
+      "af32_cos_abs",
+      "af32_cos_neg",
+      "af32_sin",
+      "af32_sin_abs",
+      "af32_sin_neg",
+      "bit_3in_mux",
+      "bit_and"
+    ],
+    "SH": [
+      "af32_cos",
+      "af32_cos_abs",
+      "af32_cos_neg",
+      "af32_sin",
+      "af32_sin_abs",
+      "af32_sin_neg",
+      "bit_3in_mux",
+      "bit_and"
+    ],
+    "SLOT": [
+      "af32_cos",
+      "af32_cos_abs",
+      "af32_cos_neg",
+      "af32_sin",
+      "af32_sin_abs",
+      "af32_sin_neg",
+      "bit_3in_mux",
+      "bit_and"
+    ],
+    "TEMP": [
+      "af32_cos",
+      "af32_cos_abs",
+      "af32_cos_neg",
+      "af32_sin",
+      "af32_sin_abs",
+      "af32_sin_neg",
+      "bit_3in_mux",
+      "bit_and"
+    ],
+    "VI": [
+      "af32_cos",
+      "af32_sin",
+      "bit_bfi",
+      "bit_ibfe",
+      "bit_or",
+      "bit_ubfe",
+      "conv_img_r11f_g11f_b10f",
+      "conv_img_rgb10_a2"
+    ]
+  },
+  "pco_volcanic_sc_table": [
+    {
+      "index": 0,
+      "hex": "0x00000000",
+      "provenance": [
+        "V-PROBE:sc_000",
+        "V-HW:hw_sc_rom[0]"
+      ]
+    },
+    {
+      "index": 1,
+      "hex": "0x3f800000",
+      "provenance": [
+        "V-PROBE:sc_001",
+        "V-HW:hw_sc_rom[1]"
+      ]
+    },
+    {
+      "index": 2,
+      "hex": "0x40003c00",
+      "provenance": [
+        "V-PROBE:sc_002",
+        "V-HW:hw_sc_rom[2]"
+      ]
+    },
+    {
+      "index": 3,
+      "hex": "0x42003800",
+      "provenance": [
+        "V-PROBE:sc_003",
+        "V-HW:hw_sc_rom[3]"
+      ]
+    },
+    {
+      "index": 4,
+      "hex": "0x34000000",
+      "provenance": [
+        "V-PROBE:sc_004",
+        "V-HW:hw_sc_rom[4]"
+      ]
+    },
+    {
+      "index": 5,
+      "hex": "0x1c000400",
+      "provenance": [
+        "V-PROBE:sc_005",
+        "V-HW:hw_sc_rom[5]"
+      ]
+    },
+    {
+      "index": 6,
+      "hex": "0xbc004000",
+      "provenance": [
+        "V-PROBE:sc_006",
+        "V-HW:hw_sc_rom[6]"
+      ]
+    },
+    {
+      "index": 7,
+      "hex": "0x49004400",
+      "provenance": [
+        "V-PROBE:sc_007",
+        "V-HW:hw_sc_rom[7]"
+      ]
+    },
+    {
+      "index": 8,
+      "hex": "0x4c005bf8",
+      "provenance": [
+        "V-PROBE:sc_008",
+        "V-HW:hw_sc_rom[8]"
+      ]
+    },
+    {
+      "index": 9,
+      "hex": "0x3e004600",
+      "provenance": [
+        "V-PROBE:sc_009",
+        "V-HW:hw_sc_rom[9]"
+      ]
+    },
+    {
+      "index": 10,
+      "hex": "0xbc004500",
+      "provenance": [
+        "V-PROBE:sc_010",
+        "V-HW:hw_sc_rom[10]"
+      ]
+    },
+    {
+      "index": 11,
+      "hex": "0x48004d00",
+      "provenance": [
+        "V-PROBE:sc_011",
+        "V-HW:hw_sc_rom[11]"
+      ]
+    },
+    {
+      "index": 12,
+      "hex": "0x3c000000",
+      "provenance": [
+        "V-PROBE:sc_012",
+        "V-HW:hw_sc_rom[12]"
+      ]
+    },
+    {
+      "index": 13,
+      "hex": "0x5c002c00",
+      "provenance": [
+        "V-PROBE:sc_013",
+        "V-HW:hw_sc_rom[13]"
+      ]
+    },
+    {
+      "index": 14,
+      "hex": "0x80000000",
+      "provenance": [
+        "V-PROBE:sc_014",
+        "V-HW:hw_sc_rom[14]"
+      ]
+    },
+    {
+      "index": 15,
+      "hex": "0x38003c00",
+      "provenance": [
+        "V-PROBE:sc_015",
+        "V-HW:hw_sc_rom[15]"
+      ]
+    },
+    {
+      "index": 16,
+      "hex": "0xc4804900",
+      "provenance": [
+        "V-PROBE:sc_016",
+        "V-HW:hw_sc_rom[16]"
+      ]
+    },
+    {
+      "index": 17,
+      "hex": "0x30000001",
+      "provenance": [
+        "V-PROBE:sc_017",
+        "V-HW:hw_sc_rom[17]"
+      ]
+    },
+    {
+      "index": 18,
+      "hex": "0x42485800",
+      "provenance": [
+        "V-PROBE:sc_018",
+        "V-HW:hw_sc_rom[18]"
+      ]
+    },
+    {
+      "index": 19,
+      "hex": "0x3b461c04",
+      "provenance": [
+        "V-PROBE:sc_019",
+        "V-HW:hw_sc_rom[19]"
+      ]
+    },
+    {
+      "index": 20,
+      "hex": "0x10002e66",
+      "provenance": [
+        "V-PROBE:sc_020",
+        "V-HW:hw_sc_rom[20]"
+      ]
+    },
+    {
+      "index": 21,
+      "hex": "0x3a003266",
+      "provenance": [
+        "V-PROBE:sc_021",
+        "V-HW:hw_sc_rom[21]"
+      ]
+    },
+    {
+      "index": 22,
+      "hex": "0xb8004700",
+      "provenance": [
+        "V-PROBE:sc_022",
+        "V-HW:hw_sc_rom[22]"
+      ]
+    },
+    {
+      "index": 23,
+      "hex": "0x389e0100",
+      "provenance": [
+        "V-PROBE:sc_023",
+        "V-HW:hw_sc_rom[23]"
+      ]
+    },
+    {
+      "index": 24,
+      "hex": "0x54000102",
+      "provenance": [
+        "V-PROBE:sc_024",
+        "V-HW:hw_sc_rom[24]"
+      ]
+    },
+    {
+      "index": 25,
+      "hex": "0x28005640",
+      "provenance": [
+        "V-PROBE:sc_025",
+        "V-HW:hw_sc_rom[25]"
+      ]
+    },
+    {
+      "index": 26,
+      "hex": "0x344a3c00",
+      "provenance": [
+        "V-PROBE:sc_026",
+        "V-HW:hw_sc_rom[26]"
+      ]
+    },
+    {
+      "index": 27,
+      "hex": "0x8000c248",
+      "provenance": [
+        "V-PROBE:sc_027",
+        "V-HW:hw_sc_rom[27]"
+      ]
+    },
+    {
+      "index": 28,
+      "hex": "0x33f83c00",
+      "provenance": [
+        "V-PROBE:sc_028",
+        "V-HW:hw_sc_rom[28]"
+      ]
+    },
+    {
+      "index": 29,
+      "hex": "0xc0002000",
+      "provenance": [
+        "V-PROBE:sc_029",
+        "V-HW:hw_sc_rom[29]"
+      ]
+    },
+    {
+      "index": 30,
+      "hex": "0x211f3555",
+      "provenance": [
+        "V-PROBE:sc_030",
+        "V-HW:hw_sc_rom[30]"
+      ]
+    },
+    {
+      "index": 31,
+      "hex": "0x410021b0",
+      "provenance": [
+        "V-PROBE:sc_031",
+        "V-HW:hw_sc_rom[31]"
+      ]
+    },
+    {
+      "index": 32,
+      "hex": "0x02041001",
+      "provenance": [
+        "V-PROBE:sc_032",
+        "V-HW:hw_sc_rom[32]"
+      ]
+    },
+    {
+      "index": 33,
+      "hex": "0x00000001",
+      "provenance": [
+        "V-PROBE:sc_033",
+        "V-HW:hw_sc_rom[33]"
+      ]
+    },
+    {
+      "index": 34,
+      "hex": "0x000000ff",
+      "provenance": [
+        "V-PROBE:sc_034",
+        "V-HW:hw_sc_rom[34]"
+      ]
+    },
+    {
+      "index": 35,
+      "hex": "0x00001000",
+      "provenance": [
+        "V-PROBE:sc_035",
+        "V-HW:hw_sc_rom[35]"
+      ]
+    },
+    {
+      "index": 36,
+      "hex": "0xffffffff",
+      "provenance": [
+        "V-PROBE:sc_036",
+        "V-HW:hw_sc_rom[36]"
+      ]
+    },
+    {
+      "index": 37,
+      "hex": "0x3f13cd3a",
+      "provenance": [
+        "V-PROBE:sc_037",
+        "V-HW:hw_sc_rom[37]"
+      ]
+    },
+    {
+      "index": 38,
+      "hex": "0x38d1b717",
+      "provenance": [
+        "V-PROBE:sc_038",
+        "V-HW:hw_sc_rom[38]"
+      ]
+    },
+    {
+      "index": 39,
+      "hex": "0x00000010",
+      "provenance": [
+        "V-PROBE:sc_039",
+        "V-HW:hw_sc_rom[39]"
+      ]
+    },
+    {
+      "index": 40,
+      "hex": "0x40000000",
+      "provenance": [
+        "V-PROBE:sc_040",
+        "V-HW:hw_sc_rom[40]"
+      ]
+    },
+    {
+      "index": 41,
+      "hex": "0xfd400803",
+      "provenance": [
+        "V-PROBE:sc_041",
+        "V-HW:hw_sc_rom[41]"
+      ]
+    },
+    {
+      "index": 42,
+      "hex": "0x3f000000",
+      "provenance": [
+        "V-PROBE:sc_042",
+        "V-HW:hw_sc_rom[42]"
+      ]
+    },
+    {
+      "index": 43,
+      "hex": "0x3f3504f3",
+      "provenance": [
+        "V-PROBE:sc_043",
+        "V-HW:hw_sc_rom[43]"
+      ]
+    },
+    {
+      "index": 44,
+      "hex": "0x3ed105ec",
+      "provenance": [
+        "V-PROBE:sc_044",
+        "V-HW:hw_sc_rom[44]"
+      ]
+    },
+    {
+      "index": 45,
+      "hex": "0x00000002",
+      "provenance": [
+        "V-PROBE:sc_045",
+        "V-HW:hw_sc_rom[45]"
+      ]
+    },
+    {
+      "index": 46,
+      "hex": "0x00000008",
+      "provenance": [
+        "V-PROBE:sc_046",
+        "V-HW:hw_sc_rom[46]"
+      ]
+    },
+    {
+      "index": 47,
+      "hex": "0x3dcccccd",
+      "provenance": [
+        "V-PROBE:sc_047",
+        "V-HW:hw_sc_rom[47]"
+      ]
+    },
+    {
+      "index": 48,
+      "hex": "0x00000018",
+      "provenance": [
+        "V-PROBE:sc_048",
+        "V-HW:hw_sc_rom[48]"
+      ]
+    },
+    {
+      "index": 49,
+      "hex": "0x3e4ccccd",
+      "provenance": [
+        "V-PROBE:sc_049",
+        "V-HW:hw_sc_rom[49]"
+      ]
+    },
+    {
+      "index": 50,
+      "hex": "0x00000003",
+      "provenance": [
+        "V-PROBE:sc_050",
+        "V-HW:hw_sc_rom[50]"
+      ]
+    },
+    {
+      "index": 51,
+      "hex": "0x3a83126f",
+      "provenance": [
+        "V-PROBE:sc_051",
+        "V-HW:hw_sc_rom[51]"
+      ]
+    },
+    {
+      "index": 52,
+      "hex": "0x0000ffff",
+      "provenance": [
+        "V-PROBE:sc_052",
+        "V-HW:hw_sc_rom[52]"
+      ]
+    },
+    {
+      "index": 53,
+      "hex": "0x3b808081",
+      "provenance": [
+        "V-PROBE:sc_053",
+        "V-HW:hw_sc_rom[53]"
+      ]
+    },
+    {
+      "index": 54,
+      "hex": "0x3f5105ec",
+      "provenance": [
+        "V-PROBE:sc_054",
+        "V-HW:hw_sc_rom[54]"
+      ]
+    },
+    {
+      "index": 55,
+      "hex": "0x20803c0c",
+      "provenance": [
+        "V-PROBE:sc_055",
+        "V-HW:hw_sc_rom[55]"
+      ]
+    },
+    {
+      "index": 56,
+      "hex": "0x3e99999a",
+      "provenance": [
+        "V-PROBE:sc_056",
+        "V-HW:hw_sc_rom[56]"
+      ]
+    },
+    {
+      "index": 57,
+      "hex": "0x3c008081",
+      "provenance": [
+        "V-PROBE:sc_057",
+        "V-HW:hw_sc_rom[57]"
+      ]
+    },
+    {
+      "index": 58,
+      "hex": "0xbf800000",
+      "provenance": [
+        "V-PROBE:sc_058",
+        "V-HW:hw_sc_rom[58]"
+      ]
+    },
+    {
+      "index": 59,
+      "hex": "0x00000007",
+      "provenance": [
+        "V-PROBE:sc_059",
+        "V-HW:hw_sc_rom[59]"
+      ]
+    },
+    {
+      "index": 60,
+      "hex": "0x3d4ccccd",
+      "provenance": [
+        "V-PROBE:sc_060",
+        "V-HW:hw_sc_rom[60]"
+      ]
+    },
+    {
+      "index": 61,
+      "hex": "0x00000004",
+      "provenance": [
+        "V-PROBE:sc_061",
+        "V-HW:hw_sc_rom[61]"
+      ]
+    },
+    {
+      "index": 62,
+      "hex": "0x3c23d70a",
+      "provenance": [
+        "V-PROBE:sc_062",
+        "V-HW:hw_sc_rom[62]"
+      ]
+    },
+    {
+      "index": 63,
+      "hex": "0x3eaaaaab",
+      "provenance": [
+        "V-PROBE:sc_063",
+        "V-HW:hw_sc_rom[63]"
+      ]
+    },
+    {
+      "index": 64,
+      "hex": "0x3d6147ae",
+      "provenance": [
+        "V-PROBE:sc_064",
+        "V-HW:hw_sc_rom[64]"
+      ]
+    },
+    {
+      "index": 65,
+      "hex": "0x3ed55555",
+      "provenance": [
+        "V-PROBE:sc_065",
+        "V-HW:hw_sc_rom[65]"
+      ]
+    },
+    {
+      "index": 66,
+      "hex": "0x414eb852",
+      "provenance": [
+        "V-PROBE:sc_066",
+        "V-HW:hw_sc_rom[66]"
+      ]
+    },
+    {
+      "index": 67,
+      "hex": "0x3f870a3d",
+      "provenance": [
+        "V-PROBE:sc_067",
+        "V-HW:hw_sc_rom[67]"
+      ]
+    },
+    {
+      "index": 68,
+      "hex": "0x3b4d2e1c",
+      "provenance": [
+        "V-PROBE:sc_068",
+        "V-HW:hw_sc_rom[68]"
+      ]
+    },
+    {
+      "index": 69,
+      "hex": "0x41700000",
+      "provenance": [
+        "V-PROBE:sc_069",
+        "V-HW:hw_sc_rom[69]"
+      ]
+    },
+    {
+      "index": 70,
+      "hex": "0x3e800000",
+      "provenance": [
+        "V-PROBE:sc_070",
+        "V-HW:hw_sc_rom[70]"
+      ]
+    },
+    {
+      "index": 71,
+      "hex": "0x41800000",
+      "provenance": [
+        "V-PROBE:sc_071",
+        "V-HW:hw_sc_rom[71]"
+      ]
+    },
+    {
+      "index": 72,
+      "hex": "0x42a00000",
+      "provenance": [
+        "V-PROBE:sc_072",
+        "V-HW:hw_sc_rom[72]"
+      ]
+    },
+    {
+      "index": 73,
+      "hex": "0x501890a0",
+      "provenance": [
+        "V-PROBE:sc_073",
+        "V-HW:hw_sc_rom[73]"
+      ]
+    },
+    {
+      "index": 74,
+      "hex": "0x3f333333",
+      "provenance": [
+        "V-PROBE:sc_074",
+        "V-HW:hw_sc_rom[74]"
+      ]
+    },
+    {
+      "index": 75,
+      "hex": "0x48804480",
+      "provenance": [
+        "V-PROBE:sc_075",
+        "V-HW:hw_sc_rom[75]"
+      ]
+    },
+    {
+      "index": 76,
+      "hex": "0x3f19999a",
+      "provenance": [
+        "V-PROBE:sc_076",
+        "V-HW:hw_sc_rom[76]"
+      ]
+    },
+    {
+      "index": 77,
+      "hex": "0x000000c8",
+      "provenance": [
+        "V-PROBE:sc_077",
+        "V-HW:hw_sc_rom[77]"
+      ]
+    },
+    {
+      "index": 78,
+      "hex": "0x0000001f",
+      "provenance": [
+        "V-PROBE:sc_078",
+        "V-HW:hw_sc_rom[78]"
+      ]
+    },
+    {
+      "index": 79,
+      "hex": "0x00000006",
+      "provenance": [
+        "V-PROBE:sc_079",
+        "V-HW:hw_sc_rom[79]"
+      ]
+    },
+    {
+      "index": 80,
+      "hex": "0x00000005",
+      "provenance": [
+        "V-PROBE:sc_080",
+        "V-HW:hw_sc_rom[80]"
+      ]
+    },
+    {
+      "index": 81,
+      "hex": "0x3fb8aa3b",
+      "provenance": [
+        "V-PROBE:sc_081",
+        "V-HW:hw_sc_rom[81]"
+      ]
+    },
+    {
+      "index": 82,
+      "hex": "0x3fb33333",
+      "provenance": [
+        "V-PROBE:sc_082",
+        "V-HW:hw_sc_rom[82]"
+      ]
+    },
+    {
+      "index": 83,
+      "hex": "0x40400000",
+      "provenance": [
+        "V-PROBE:sc_083",
+        "V-HW:hw_sc_rom[83]"
+      ]
+    },
+    {
+      "index": 84,
+      "hex": "0x3ea8f5c3",
+      "provenance": [
+        "V-PROBE:sc_084",
+        "V-HW:hw_sc_rom[84]"
+      ]
+    },
+    {
+      "index": 85,
+      "hex": "0x3ecccccd",
+      "provenance": [
+        "V-PROBE:sc_085",
+        "V-HW:hw_sc_rom[85]"
+      ]
+    },
+    {
+      "index": 86,
+      "hex": "0x4019999a",
+      "provenance": [
+        "V-PROBE:sc_086",
+        "V-HW:hw_sc_rom[86]"
+      ]
+    },
+    {
+      "index": 87,
+      "hex": "0x3e19999a",
+      "provenance": [
+        "V-PROBE:sc_087",
+        "V-HW:hw_sc_rom[87]"
+      ]
+    },
+    {
+      "index": 88,
+      "hex": "0x3f72a76f",
+      "provenance": [
+        "V-PROBE:sc_088",
+        "V-HW:hw_sc_rom[88]"
+      ]
+    },
+    {
+      "index": 89,
+      "hex": "0x3d9e8391",
+      "provenance": [
+        "V-PROBE:sc_089",
+        "V-HW:hw_sc_rom[89]"
+      ]
+    },
+    {
+      "index": 90,
+      "hex": "0x3d55891a",
+      "provenance": [
+        "V-PROBE:sc_090",
+        "V-HW:hw_sc_rom[90]"
+      ]
+    },
+    {
+      "index": 91,
+      "hex": "0x3d25aee6",
+      "provenance": [
+        "V-PROBE:sc_091",
+        "V-HW:hw_sc_rom[91]"
+      ]
+    },
+    {
+      "index": 92,
+      "hex": "0x3cbc2d0d",
+      "provenance": [
+        "V-PROBE:sc_092",
+        "V-HW:hw_sc_rom[92]"
+      ]
+    },
+    {
+      "index": 93,
+      "hex": "0x3c37457c",
+      "provenance": [
+        "V-PROBE:sc_093",
+        "V-HW:hw_sc_rom[93]"
+      ]
+    },
+    {
+      "index": 94,
+      "hex": "0x3bee0683",
+      "provenance": [
+        "V-PROBE:sc_094",
+        "V-HW:hw_sc_rom[94]"
+      ]
+    },
+    {
+      "index": 95,
+      "hex": "0x3b85da0a",
+      "provenance": [
+        "V-PROBE:sc_095",
+        "V-HW:hw_sc_rom[95]"
+      ]
+    },
+    {
+      "index": 96,
+      "hex": "0x3b46fca9",
+      "provenance": [
+        "V-PROBE:sc_096",
+        "V-HW:hw_sc_rom[96]"
+      ]
+    },
+    {
+      "index": 97,
+      "hex": "0x3b2dd769",
+      "provenance": [
+        "V-PROBE:sc_097",
+        "V-HW:hw_sc_rom[97]"
+      ]
+    },
+    {
+      "index": 98,
+      "hex": "0x3affffff",
+      "provenance": [
+        "V-PROBE:sc_098",
+        "V-HW:hw_sc_rom[98]"
+      ]
+    },
+    {
+      "index": 99,
+      "hex": "0x7fffffff",
+      "provenance": [
+        "V-PROBE:sc_099",
+        "V-HW:hw_sc_rom[99]"
+      ]
+    },
+    {
+      "index": 100,
+      "hex": "0x0730601c",
+      "provenance": [
+        "V-PROBE:sc_100",
+        "V-HW:hw_sc_rom[100]"
+      ]
+    },
+    {
+      "index": 101,
+      "hex": "0x4b80e000",
+      "provenance": [
+        "V-PROBE:sc_101",
+        "V-HW:hw_sc_rom[101]"
+      ]
+    },
+    {
+      "index": 102,
+      "hex": "0x00000f60",
+      "provenance": [
+        "V-PROBE:sc_102",
+        "V-HW:hw_sc_rom[102]"
+      ]
+    },
+    {
+      "index": 103,
+      "hex": "0x400ccccd",
+      "provenance": [
+        "V-PROBE:sc_103",
+        "V-HW:hw_sc_rom[103]"
+      ]
+    },
+    {
+      "index": 104,
+      "hex": "0x40a00000",
+      "provenance": [
+        "V-PROBE:sc_104",
+        "V-HW:hw_sc_rom[104]"
+      ]
+    },
+    {
+      "index": 105,
+      "hex": "0x3fc90fdb",
+      "provenance": [
+        "V-PROBE:sc_105",
+        "V-HW:hw_sc_rom[105]"
+      ]
+    },
+    {
+      "index": 106,
+      "hex": "0xfe281470",
+      "provenance": [
+        "V-PROBE:sc_106",
+        "V-HW:hw_sc_rom[106]"
+      ]
+    },
+    {
+      "index": 107,
+      "hex": "0x41000000",
+      "provenance": [
+        "V-PROBE:sc_107",
+        "V-HW:hw_sc_rom[107]"
+      ]
+    },
+    {
+      "index": 108,
+      "hex": "0x40c90fdb",
+      "provenance": [
+        "V-PROBE:sc_108",
+        "V-HW:hw_sc_rom[108]"
+      ]
+    },
+    {
+      "index": 109,
+      "hex": "0x3aa94f9a",
+      "provenance": [
+        "V-PROBE:sc_109",
+        "V-HW:hw_sc_rom[109]"
+      ]
+    },
+    {
+      "index": 110,
+      "hex": "0x477fff00",
+      "provenance": [
+        "V-PROBE:sc_110",
+        "V-HW:hw_sc_rom[110]"
+      ]
+    },
+    {
+      "index": 111,
+      "hex": "0x0000000f",
+      "provenance": [
+        "V-PROBE:sc_111",
+        "V-HW:hw_sc_rom[111]"
+      ]
+    },
+    {
+      "index": 112,
+      "hex": "0x3ccccccd",
+      "provenance": [
+        "V-PROBE:sc_112",
+        "V-HW:hw_sc_rom[112]"
+      ]
+    },
+    {
+      "index": 113,
+      "hex": "0x3f4ccccd",
+      "provenance": [
+        "V-PROBE:sc_113",
+        "V-HW:hw_sc_rom[113]"
+      ]
+    },
+    {
+      "index": 114,
+      "hex": "0x49800006",
+      "provenance": [
+        "V-PROBE:sc_114",
+        "V-HW:hw_sc_rom[114]"
+      ]
+    },
+    {
+      "index": 115,
+      "hex": "0x00010000",
+      "provenance": [
+        "V-PROBE:sc_115",
+        "V-HW:hw_sc_rom[115]"
+      ]
+    },
+    {
+      "index": 116,
+      "hex": "0x40490fdb",
+      "provenance": [
+        "V-PROBE:sc_116",
+        "V-HW:hw_sc_rom[116]"
+      ]
+    },
+    {
+      "index": 117,
+      "hex": "0x358637bd",
+      "provenance": [
+        "V-PROBE:sc_117",
+        "V-HW:hw_sc_rom[117]"
+      ]
+    },
+    {
+      "index": 118,
+      "hex": "0x6424067c",
+      "provenance": [
+        "V-PROBE:sc_118",
+        "V-HW:hw_sc_rom[118]"
+      ]
+    },
+    {
+      "index": 119,
+      "hex": "0x3cbd9b6c",
+      "provenance": [
+        "V-PROBE:sc_119",
+        "V-HW:hw_sc_rom[119]"
+      ]
+    },
+    {
+      "index": 120,
+      "hex": "0x3c9cf09c",
+      "provenance": [
+        "V-PROBE:sc_120",
+        "V-HW:hw_sc_rom[120]"
+      ]
+    },
+    {
+      "index": 121,
+      "hex": "0x3c460b7d",
+      "provenance": [
+        "V-PROBE:sc_121",
+        "V-HW:hw_sc_rom[121]"
+      ]
+    },
+    {
+      "index": 122,
+      "hex": "0x3c163b8b",
+      "provenance": [
+        "V-PROBE:sc_122",
+        "V-HW:hw_sc_rom[122]"
+      ]
+    },
+    {
+      "index": 123,
+      "hex": "0x3bd3097d",
+      "provenance": [
+        "V-PROBE:sc_123",
+        "V-HW:hw_sc_rom[123]"
+      ]
+    },
+    {
+      "index": 124,
+      "hex": "0x3bcfdf10",
+      "provenance": [
+        "V-PROBE:sc_124",
+        "V-HW:hw_sc_rom[124]"
+      ]
+    },
+    {
+      "index": 125,
+      "hex": "0x3b9dafbe",
+      "provenance": [
+        "V-PROBE:sc_125",
+        "V-HW:hw_sc_rom[125]"
+      ]
+    },
+    {
+      "index": 126,
+      "hex": "0x3b357a76",
+      "provenance": [
+        "V-PROBE:sc_126",
+        "V-HW:hw_sc_rom[126]"
+      ]
+    },
+    {
+      "index": 127,
+      "hex": "0x3b09aa38",
+      "provenance": [
+        "V-PROBE:sc_127",
+        "V-HW:hw_sc_rom[127]"
+      ]
+    }
+  ],
+  "fop_tst_swap": [
+    {
+      "tst_type": 0,
+      "name": "NEQ",
+      "swapped_raw": 0,
+      "provenance": [
+        "V-PROBE:ftst_0_neq",
+        "V-HW:hw_fop_tst[0]"
+      ]
+    },
+    {
+      "tst_type": 1,
+      "name": "EQ",
+      "swapped_raw": 2,
+      "provenance": [
+        "V-PROBE:conv_pck_s32_rn",
+        "V-HW:hw_fop_tst[1]"
+      ]
+    },
+    {
+      "tst_type": 2,
+      "name": "FMIN_TEST",
+      "swapped_raw": 1,
+      "provenance": [
+        "V-PROBE:ftst_2_fmin",
+        "V-HW:hw_fop_tst[2]"
+      ]
+    },
+    {
+      "tst_type": 3,
+      "name": "FMAX_TEST",
+      "swapped_raw": 3,
+      "provenance": [
+        "V-PROBE:ftst_3_fmax",
+        "V-HW:hw_fop_tst[3]"
+      ]
+    },
+    {
+      "tst_type": 4,
+      "name": "GT",
+      "swapped_raw": 4,
+      "provenance": [
+        "V-PROBE:ftst_4_gt",
+        "V-HW:hw_fop_tst[4]"
+      ]
+    },
+    {
+      "tst_type": 5,
+      "name": "GTE",
+      "swapped_raw": 6,
+      "provenance": [
+        "V-PROBE:ftst_5_gte",
+        "V-HW:hw_fop_tst[5]"
+      ]
+    },
+    {
+      "tst_type": 6,
+      "name": "LTE",
+      "swapped_raw": 5,
+      "provenance": [
+        "V-PROBE:ftst_6_lte",
+        "V-HW:hw_fop_tst[6]"
+      ]
+    },
+    {
+      "tst_type": 7,
+      "name": "LT",
+      "swapped_raw": 7,
+      "provenance": [
+        "V-PROBE:conv_pck_s32_rn",
+        "V-HW:hw_fop_tst[7]"
+      ]
+    }
+  ],
+  "vmap_pck_conv_fmt": [
+    {
+      "conv_fmt": 95,
+      "description": "U8888 unpck scale=1",
+      "provenance": [
+        "V-PROBE:conv_unpck_u8888_scale",
+        "V-HW:hw_pck_conv_fmt[95]"
+      ]
+    },
+    {
+      "conv_fmt": 90,
+      "description": "U8888 unpck scale=0",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[90]"
+      ]
+    },
+    {
+      "conv_fmt": 59,
+      "description": "U8888 pck scale=1",
+      "provenance": [
+        "V-PROBE:conv_pck_u8888_scale",
+        "V-HW:hw_pck_conv_fmt[59]"
+      ]
+    },
+    {
+      "conv_fmt": 53,
+      "description": "U8888 pck scale=0 rtz=1",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[53]"
+      ]
+    },
+    {
+      "conv_fmt": 54,
+      "description": "U8888 pck scale=0 rtz=0",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[54]"
+      ]
+    },
+    {
+      "conv_fmt": 78,
+      "description": "S8888 unpck scale=1",
+      "provenance": [
+        "V-PROBE:conv_unpck_s8888_scale",
+        "V-HW:hw_pck_conv_fmt[78]"
+      ]
+    },
+    {
+      "conv_fmt": 70,
+      "description": "S8888 unpck scale=0",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[70]"
+      ]
+    },
+    {
+      "conv_fmt": 41,
+      "description": "S8888 pck scale=1",
+      "provenance": [
+        "V-PROBE:conv_pck_s8888_scale",
+        "V-PROBE:gfx_vtx_r8g8b8a8_snorm",
+        "V-HW:hw_pck_conv_fmt[41]"
+      ]
+    },
+    {
+      "conv_fmt": 31,
+      "description": "S8888 pck scale=0 rtz=1",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[31]"
+      ]
+    },
+    {
+      "conv_fmt": 32,
+      "description": "S8888 pck scale=0 rtz=0",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[32]"
+      ]
+    },
+    {
+      "conv_fmt": 93,
+      "description": "U1616 unpck scale=1",
+      "provenance": [
+        "V-PROBE:conv_unpck_u1616_scale",
+        "V-HW:hw_pck_conv_fmt[93]"
+      ]
+    },
+    {
+      "conv_fmt": 82,
+      "description": "U1616 unpck scale=0",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[82]"
+      ]
+    },
+    {
+      "conv_fmt": 57,
+      "description": "U1616 pck scale=1",
+      "provenance": [
+        "V-PROBE:conv_pck_u1616_scale",
+        "V-PROBE:gfx_vtx_r16g16_unorm",
+        "V-HW:hw_pck_conv_fmt[57]"
+      ]
+    },
+    {
+      "conv_fmt": 47,
+      "description": "U1616 pck scale=0 rtz=1",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[47]"
+      ]
+    },
+    {
+      "conv_fmt": 48,
+      "description": "U1616 pck scale=0 rtz=0",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[48]"
+      ]
+    },
+    {
+      "conv_fmt": 76,
+      "description": "S1616 unpck scale=1",
+      "provenance": [
+        "V-PROBE:conv_unpck_s1616_scale",
+        "V-HW:hw_pck_conv_fmt[76]"
+      ]
+    },
+    {
+      "conv_fmt": 64,
+      "description": "S1616 unpck scale=0",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[64]"
+      ]
+    },
+    {
+      "conv_fmt": 39,
+      "description": "S1616 pck scale=1",
+      "provenance": [
+        "V-PROBE:conv_pck_s1616_scale",
+        "V-PROBE:gfx_vtx_r16g16_snorm",
+        "V-HW:hw_pck_conv_fmt[39]"
+      ]
+    },
+    {
+      "conv_fmt": 25,
+      "description": "S1616 pck scale=0 rtz=1",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[25]"
+      ]
+    },
+    {
+      "conv_fmt": 26,
+      "description": "S1616 pck scale=0 rtz=0",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[26]"
+      ]
+    },
+    {
+      "conv_fmt": 85,
+      "description": "U32 unpck rtz=1",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[85]"
+      ]
+    },
+    {
+      "conv_fmt": 84,
+      "description": "U32 unpck rtz=0",
+      "provenance": [
+        "V-PROBE:conv_unpck_u32",
+        "V-PROBE:conv_unpck_u32_rtz_exec",
+        "V-HW:hw_pck_conv_fmt[84]"
+      ]
+    },
+    {
+      "conv_fmt": 50,
+      "description": "U32 pck rtz=1",
+      "provenance": [
+        "V-PROBE:conv_pck_u32_rn",
+        "V-PROBE:conv_pck_u32_rtz",
+        "V-HW:hw_pck_conv_fmt[50]"
+      ]
+    },
+    {
+      "conv_fmt": 49,
+      "description": "U32 pck rtz=0",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[49]"
+      ]
+    },
+    {
+      "conv_fmt": 67,
+      "description": "S32 unpck rtz=1",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[67]"
+      ]
+    },
+    {
+      "conv_fmt": 66,
+      "description": "S32 unpck rtz=0",
+      "provenance": [
+        "V-PROBE:conv_unpck_s32",
+        "V-PROBE:smp_texelfetch_dyn_lod",
+        "V-HW:hw_pck_conv_fmt[66]"
+      ]
+    },
+    {
+      "conv_fmt": 30,
+      "description": "S32 pck rtz=1",
+      "provenance": [
+        "V-PROBE:conv_pck_s32_rn",
+        "V-PROBE:conv_pck_s32_rtz",
+        "V-HW:hw_pck_conv_fmt[30]"
+      ]
+    },
+    {
+      "conv_fmt": 29,
+      "description": "S32 pck rtz=0",
+      "provenance": [
+        "V-PROBE:smp_texelfetch_dyn_lod",
+        "V-HW:hw_pck_conv_fmt[29]"
+      ]
+    },
+    {
+      "conv_fmt": 91,
+      "description": "U1010102 unpck scale=1",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[91]"
+      ]
+    },
+    {
+      "conv_fmt": 80,
+      "description": "U1010102 unpck scale=0",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[80]"
+      ]
+    },
+    {
+      "conv_fmt": 55,
+      "description": "U1010102 pck scale=1",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[55]"
+      ]
+    },
+    {
+      "conv_fmt": 43,
+      "description": "U1010102 pck scale=0 rtz=1",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[43]"
+      ]
+    },
+    {
+      "conv_fmt": 44,
+      "description": "U1010102 pck scale=0 rtz=0",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[44]"
+      ]
+    },
+    {
+      "conv_fmt": 74,
+      "description": "S1010102 unpck scale=1",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[74]"
+      ]
+    },
+    {
+      "conv_fmt": 62,
+      "description": "S1010102 unpck scale=0",
+      "provenance": [
+        "V-PROBE:gfx_vtx_a2b10g10r10_sscaled",
+        "V-HW:hw_pck_conv_fmt[62]"
+      ]
+    },
+    {
+      "conv_fmt": 37,
+      "description": "S1010102 pck scale=1",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[37]"
+      ]
+    },
+    {
+      "conv_fmt": 21,
+      "description": "S1010102 pck scale=0 rtz=1",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[21]"
+      ]
+    },
+    {
+      "conv_fmt": 22,
+      "description": "S1010102 pck scale=0 rtz=0",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[22]"
+      ]
+    },
+    {
+      "conv_fmt": 5,
+      "description": "F111110 unpck",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[5]"
+      ]
+    },
+    {
+      "conv_fmt": 13,
+      "description": "F111110 pck rtz=1",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[13]"
+      ]
+    },
+    {
+      "conv_fmt": 12,
+      "description": "F111110 pck rtz=0",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[12]"
+      ]
+    },
+    {
+      "conv_fmt": 6,
+      "description": "F16F16 unpck",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[6]"
+      ]
+    },
+    {
+      "conv_fmt": 15,
+      "description": "F16F16 pck rtz=1",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[15]"
+      ]
+    },
+    {
+      "conv_fmt": 14,
+      "description": "F16F16 pck rtz=0",
+      "provenance": [
+        "V-HW:hw_pck_conv_fmt[14]"
+      ]
+    }
+  ],
+  "guards": {
+    "af32_fsin_fcos_abs_neg": {
+      "stock_probe_observed": [
+        "op=10_abs=0_neg=0",
+        "op=10_abs=0_neg=1",
+        "op=10_abs=1_neg=0",
+        "op=8_abs=0_neg=0",
+        "op=8_abs=0_neg=1",
+        "op=8_abs=1_neg=0"
+      ],
+      "hw_verified": true,
+      "provenance": [
+        "V-PROBE:af32_cos",
+        "V-PROBE:af32_cos_neg",
+        "V-PROBE:af32_cos_abs",
+        "V-PROBE:af32_sin",
+        "V-PROBE:af32_sin_neg",
+        "V-PROBE:af32_sin_abs",
+        "V-HW:hw_af32_trig"
+      ]
+    },
+    "smp_int_coords_replace_lod": {
+      "stock_probe_observed": [
+        "smp_texelfetch_const_lod",
+        "smp_texelfetch_dyn_lod"
+      ],
+      "hw_verified": true,
+      "provenance": [
+        "V-PROBE:smp_texelfetch_const_lod",
+        "V-PROBE:smp_texelfetch_dyn_lod",
+        "V-HW:hw_smp_int_lod"
+      ]
+    },
+    "bit_lut16_only_no_lut32": {
+      "observed_families": [
+        "BIT_LUT16"
+      ],
+      "provenance": [
+        "V-PROBE:bit_3in_mux",
+        "V-HW:hw_bit_lut16"
+      ]
+    }
+  },
+  "hw_reports": [
+    {
+      "device_name": "PowerVR C-Series CXTP-48-1536 MC1 (FreePVR \u2014 FreeSilicon.org)",
+      "vendor_id": "0x1010",
+      "device_id": "0x70244810",
+      "hw_sc_rom": {
+        "pass": 128,
+        "fail": 0
+      },
+      "hw_fop_tst": {
+        "pass": 8,
+        "fail": 0
+      },
+      "hw_af32_trig": {
+        "pass": 6,
+        "fail": 0
+      },
+      "hw_bit_lut16": {
+        "pass": 7,
+        "fail": 0
+      },
+      "hw_pck_conv_fmt": {
+        "pass": 25,
+        "fail": 0
+      },
+      "hw_smp_int_lod": {
+        "pass": 5,
+        "fail": 0
+      },
+      "hw_pvr_formats": {
+        "queried": 43,
+        "live_pass": 28,
+        "live_fail": 0
+      }
+    },
+    {
+      "device_name": "PowerVR C-Series CXTP-48-1536 MC1",
+      "vendor_id": "0x1010",
+      "device_id": "0x70061042",
+      "hw_sc_rom": {
+        "pass": 128,
+        "fail": 0
+      },
+      "hw_fop_tst": {
+        "pass": 8,
+        "fail": 0
+      },
+      "hw_af32_trig": {
+        "pass": 6,
+        "fail": 0
+      },
+      "hw_bit_lut16": {
+        "pass": 7,
+        "fail": 0
+      },
+      "hw_pck_conv_fmt": {
+        "pass": 25,
+        "fail": 0
+      },
+      "hw_smp_int_lod": {
+        "pass": 4,
+        "fail": 1
+      },
+      "hw_pvr_formats": {
+        "queried": 43,
+        "live_pass": 30,
+        "live_fail": 0
+      }
+    }
+  ]
+}

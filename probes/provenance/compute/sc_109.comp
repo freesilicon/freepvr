@@ -1,0 +1,11 @@
+#version 460
+// SPDX-License-Identifier: Apache-2.0
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+layout(set = 0, binding = 0) readonly buffer InA { float a[]; };
+layout(set = 0, binding = 1) readonly buffer InB { float b[]; };
+layout(set = 0, binding = 2) writeonly buffer Out { float o[]; };
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    float c = uintBitsToFloat(0x3aa94f9au);
+    o[gid] = a[gid] + c + b[gid] * 0.5;
+}
