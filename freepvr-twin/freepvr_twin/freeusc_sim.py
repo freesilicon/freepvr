@@ -16,6 +16,7 @@ compiler encoding bugs to pass!
 from __future__ import annotations
 
 import math
+import operator
 import struct
 import time
 from bisect import bisect_right
@@ -34,6 +35,7 @@ from .freeusc_isa import (
     DmaOp,
     EmiOp,
     FopOp,
+    FopTest,
     IntAluMode,
     IntFmt,
     IntOp,
@@ -58,6 +60,14 @@ from .reward import VOLCANIC_USC_DEFAULT_SRAM_LIMIT, Diagnostic, make_verdict
 SUBGROUP_SIZE = 128
 U32_MASK = 0xFFFFFFFF
 U64_MASK = 0xFFFFFFFFFFFFFFFF
+
+
+# IEEE comparisons: only NEQ is true for an unordered pair.
+_FOP_COMPARE = {
+    FopTest.NEQ: operator.ne, FopTest.EQ: operator.eq,
+    FopTest.GT: operator.gt, FopTest.GTE: operator.ge,
+    FopTest.LTE: operator.le, FopTest.LT: operator.lt,
+}
 
 
 def _u32_to_i32(v: int) -> int:
@@ -1011,34 +1021,25 @@ def simulate_words(
                         res_f = v0
                     elif op == FopOp.FFRC:
                         res_f = _round_f32(v0 - math.floor(v0))
-                    elif op == FopOp.FCOMP:
-                        tst = int(f["tst_type"])
-                        if tst == 4:
-                            pred = v0 == v1
-                        elif tst == 5:
-                            pred = v0 != v1
-                        elif tst == 1:
-                            pred = v0 < v1
-                        elif tst == 7:
-                            pred = v0 <= v1
-                        elif tst == 6:
-                            pred = v0 > v1
-                        elif tst == 0:
-                            pred = v0 >= v1
+                    elif op == FopOp.FMOVC_PRED:
+                        res_f = v2 if state.pred[0][lane] else v0
+                    elif op in (FopOp.FCOMP, FopOp.FMOVC):
+                        # ftst_*: src1 is sc0, not the right-hand operand.
+                        tst = FopTest(f["tst_type"])
+                        if tst in (FopTest.FMIN, FopTest.FMAX):
+                            if op != FopOp.FMOVC:
+                                raise ValueError(f"No predicate model for FCOMP.{tst.name} at @{inst.pc}")
+                            # Model minNum/maxNum for one NaN.
+                            select = min if tst == FopTest.FMIN else max
+                            res_f = v2 if math.isnan(v0) else select(v0, v2)
                         else:
-                            pred = not (math.isnan(v0) or math.isnan(v1))
-                        state.pred[0][lane] = 1 if pred else 0
-                        continue
-                    elif op in (FopOp.FMOVC, FopOp.FMOVC_PRED):
-                        tst = int(f["tst_type"])
-                        if op == FopOp.FMOVC_PRED:
-                            res_f = v0 if state.pred[0][lane] else v1
-                        elif tst == 1:
-                            res_f = min(v0, v1)
-                        elif tst == 6:
-                            res_f = max(v0, v1)
-                        else:
-                            res_f = v0 if v0 >= v1 else v1
+                            pred = _FOP_COMPARE[tst](v0, v2)
+                            if op == FopOp.FCOMP:
+                                state.pred[0][lane] = int(pred)
+                                continue
+                            if f["cmp_mode"] != 2:
+                                raise ValueError(f"Unsupported FMOVC cmp_mode={f['cmp_mode']} at @{inst.pc}")
+                            res_f = float(pred)
                     else:
                         raise ValueError(f"Unsupported FOP op={op} at @{inst.pc}")
 
@@ -1069,6 +1070,12 @@ def simulate_words(
                         r = math.copysign(math.inf, v) if v == 0.0 else (1.0 / v)
                     elif op == Af32Op.FRSQ:
                         r = math.inf if v == 0.0 else (math.nan if v < 0.0 else 1.0 / math.sqrt(v))
+                    elif op == Af32Op.FSQRT:
+                        # Stock FP32 path flushes subnormal inputs. Model the
+                        # mathematical result, not the unit's ~1 ULP approximation.
+                        if abs(v) < 2.0**-126:
+                            v = math.copysign(0.0, v)
+                        r = math.nan if v < 0.0 else math.sqrt(v)
                     elif op == Af32Op.FLOG:
                         r = -math.inf if v == 0.0 else (math.nan if v < 0.0 else math.log2(v))
                     elif op == Af32Op.FEXP:

@@ -48,6 +48,7 @@ from freepvr_twin.freeusc_isa import (
     CtrlOp,
     DmaOp,
     FopOp,
+    FopTest,
     IntAluMode,
     IntFmt,
     IntOp,
@@ -72,6 +73,7 @@ from freepvr_twin.freeusc_sim import (
     GlobalMemory,
     SUBGROUP_SIZE,
     VolcanicUSCState,
+    _f32_to_u32,
     _u32_to_f32,
     evaluate_compute_shader,
     simulate_words,
@@ -411,6 +413,64 @@ class TestFreeUSCSim(unittest.TestCase):
         v_bad = evaluate_compute_shader(bad_words, workload="neg-odd-sh-bda")
         self.assertFalse(v_bad["pass"])
         self.assertIn("even alignment", v_bad["fault_reason"])
+
+    def test_fop_test_wire_codes(self) -> None:
+        # #29 FCOMP words, with the two min/max selectors inserted to
+        # independently check the scattered w1 bits for all eight codes.
+        names = ("NEQ", "EQ", "FMIN", "FMAX", "GT", "GTE", "LTE", "LT")
+        high = (0x4028, 0x4128, 0x4038, 0x4138, 0x4228, 0x4328, 0x4238, 0x4338)
+        for code, name in enumerate(names):
+            with self.subTest(code=code):
+                words = [0x4C2287AF, 0x80000088 | (high[code] << 8)]
+                insts, errs = decode_stream(words)
+                self.assertFalse(errs)
+                self.assertEqual(insts[0].fields["tst_type"], code)
+                self.assertIn(f"FCOMP.{name} ", insts[0].format_asm())
+                self.assertEqual(encode_fop(FopOp.FCOMP, REG_NONE, Reg(Bank.INTERNAL, 0),
+                                           src2=Reg(Bank.SC, 42), tst_type=FopTest[name]), words)
+
+    def test_fop_predicate_and_float_tests(self) -> None:
+        # <, ==, >, signed zero, unordered in either operand
+        lhs = [-2.5, 1.5, 3.0, -0.0, math.nan, 2.0]
+        rhs = [1.5, 1.5, -4.0, 0.0, 3.0, math.nan]
+        expected = {
+            FopTest.NEQ: [1, 0, 1, 0, 1, 1], FopTest.EQ: [0, 1, 0, 1, 0, 0],
+            FopTest.FMIN: [-2.5, 1.5, -4, 0, 3, 2], FopTest.FMAX: [1.5, 1.5, 3, 0, 3, 2],
+            FopTest.GT: [0, 0, 1, 0, 0, 0], FopTest.GTE: [0, 1, 1, 1, 0, 0],
+            FopTest.LTE: [1, 1, 0, 1, 0, 0], FopTest.LT: [1, 0, 0, 0, 0, 0],
+        }
+        x, y, out = (Reg(Bank.TEMP, i) for i in range(3))
+        for tst, want in expected.items():
+            with self.subTest(tst=tst):
+                st = VolcanicUSCState(num_lanes=len(lhs))
+                st.temp[0] = list(map(_f32_to_u32, lhs))
+                st.temp[1] = list(map(_f32_to_u32, rhs))
+                minmax = tst in (FopTest.FMIN, FopTest.FMAX)
+                words = [] if minmax else encode_fop(FopOp.FCOMP, REG_NONE, x, src2=y, tst_type=tst)
+                words += encode_fop(FopOp.FMOVC, out, x, src2=y, tst_type=tst, cmp_mode=1 if minmax else 2)
+                sim = simulate_words(words + encode_ctrl(CtrlOp.END), st)
+                self.assertTrue(sim.passed, sim.fault_reason)
+                self.assertEqual(st.pred[0], [0] * len(lhs) if minmax else want)
+                self.assertEqual(list(map(_u32_to_f32, st.temp[2])), want)
+
+    def test_af32_sqrt_twins_and_edges(self) -> None:
+        # #29 and invariant-output CXTP twins differ only in register slots.
+        for base in (0x8880401A, 0x8800429A):
+            for op, mask in ((Af32Op.FRSQ, 0x20000), (Af32Op.FSQRT, 0x2000000), (Af32Op.FLOG, 0x2020000)):
+                words = [base | mask]
+                insts, errs = decode_stream(words)
+                self.assertFalse(errs)
+                f = insts[0].fields
+                self.assertEqual(f["op"], op)
+                self.assertIn(f"AF32.{op.name} ", insts[0].format_asm())
+                self.assertEqual(encode_af32(op, f["dst"], f["src"], sf=1), words)
+        inputs = [0, 0x80000000, 0x40000000, 0x00800000, 0x116C2, 1, 0x7FFFFF, 0xBF800000, 0x7F800000, 0x7FC00000]
+        st = VolcanicUSCState(num_lanes=len(inputs))
+        st.temp[0] = inputs
+        words = encode_af32(Af32Op.FSQRT, Reg(Bank.TEMP, 1), Reg(Bank.TEMP, 0))
+        sim = simulate_words(words + encode_ctrl(CtrlOp.END), st)
+        self.assertTrue(sim.passed, sim.fault_reason)
+        self.assertEqual(st.temp[1], [0, 0x80000000, 0x3FB504F3, 0x20000000, 0, 0, 0, 0x7FC00000, 0x7F800000, 0x7FC00000])
 
     def test_af32_transcendentals_and_brn73233(self) -> None:
         r = lambda i: Reg(Bank.TEMP, i)

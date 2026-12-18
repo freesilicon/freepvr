@@ -18,3 +18,4 @@ disassembly (`0` `[V-BIN]` entries).
 | `AF32` `FSIN`/`FCOS` abs/neg | `6 / 6` | `[V-PROBE:af32_sin*]` + `[V-HW:hw_af32_trig]` |
 | `SMP` int-coord `REPLACE` LOD | `2 / 2` | `[V-PROBE:smp_texelfetch_*]` + `[V-HW:hw_smp_int_lod]` |
 | `pvr_volcanic_format_table` & CSB HW | `PASS=True` | `[V-HW:hw_pvr_formats]` |
+| `AF32` `FSQRT` | `4` captures, `4096` inputs | [Differential and readback](AF32-SQRT.md) |

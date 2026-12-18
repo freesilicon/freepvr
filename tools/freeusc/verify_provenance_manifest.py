@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
+import struct
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -78,13 +80,85 @@ KEEP_CONV_FMT_META: List[Tuple[int, str]] = [
 FOP_TST_META: List[Tuple[int, str, int]] = [
     (0, "NEQ", 0),
     (1, "EQ", 2),
-    (2, "FMIN_TEST", 1),
-    (3, "FMAX_TEST", 3),
+    (2, "FMIN", 1),
+    (3, "FMAX", 3),
     (4, "GT", 4),
     (5, "GTE", 6),
     (6, "LTE", 5),
     (7, "LT", 7),
 ]
+
+
+def summarize_sqrt_rows(rows: List[List[int]]) -> Dict[str, Any]:
+    """Check the complete input stream and independent FP32 references before tagging."""
+    edges = [0, 0x80000000, 0x3f800000, 0x40000000, 0x40400000, 0x40800000, 0x3e800000,
+             0x1e3ce508, 0x60ad78ec, 0x00800000, 0x116c2, 0xbf800000, 0x7f800000, 0x7fc00000, 1, 0x7fffff]
+    if len(rows) != 4096:
+        raise ValueError("incomplete AF32 readback")
+    seed = 29
+    for i, (x, ref, vs, fs) in enumerate(rows):
+        seed ^= (seed << 13) & 0xffffffff
+        seed ^= seed >> 17
+        seed ^= (seed << 5) & 0xffffffff
+        expected = edges[i] if i < len(edges) else ((1 + i % 254) << 23) | (seed & 0x7fffff)
+        if x != expected:
+            raise ValueError(f"unexpected AF32 input at {i}")
+        value, = struct.unpack('<f', struct.pack('<I', x))
+        if value < 0 or math.isnan(value):
+            if not all((bits & 0x7fffffff) > 0x7f800000 for bits in (ref, vs, fs)):
+                raise ValueError(f"expected NaN at {i}")
+            continue
+        rounded, = struct.unpack('<I', struct.pack('<f', math.sqrt(value)))
+        if ref != rounded:
+            raise ValueError(f"bad sqrtf reference at {i}")
+        if value == 0 or math.isinf(value):
+            valid = vs == fs == x
+        elif x < 0x00800000:
+            valid = vs == fs == 0  # observed stock flush-to-zero mode
+        else:
+            valid = max(abs(vs - ref), abs(fs - ref)) <= 3
+        if not valid:
+            raise ValueError(f"unexpected sqrt readback at {i}")
+
+    sweep = rows[len(edges):]
+
+    def histogram(a: int, b: int) -> Dict[str, int]:
+        counts = Counter(abs(row[a] - row[b]) for row in sweep)
+        return {str(k): counts[k] for k in sorted(counts)}
+
+    return {
+        "edge_columns": ["input", "sqrtf", "vs", "fs"],
+        "edge_bits": [" ".join(f"{x:08x}" for x in row) for row in rows[:len(edges)]],
+        "normal_sweep": len(sweep), "vs_ulp": histogram(2, 1), "fs_ulp": histogram(3, 1),
+        "vs_vs_fs_ulp": histogram(2, 3),
+    }
+
+
+def verify_af32_sqrt(directory: Path) -> Dict[str, Any]:
+    """Reject alternative lowerings: GLSL sqrt alone is not opcode evidence."""
+    report = json.loads((directory / "af32.json").read_text(encoding="utf-8"))
+    expected = {"af32_vs_rsq": [1], "af32_vs_sqrt": [2], "af32_vs_log2": [3], "af32_fs_sqrt": [1, 0]}
+    pipelines = {p["name"]: p for p in report["pipelines"]}
+    words = {}
+    for name, ops in expected.items():
+        insts = []
+        for index, blob in enumerate(pipelines[name]["pipeline_binaries"]):
+            filename = f"{name}.pipeline_binary_{index}.bin"
+            data = (directory / filename).read_bytes()
+            if blob["file"] != filename or len(data) != blob["size"]:
+                raise ValueError(f"inconsistent capture: {filename}")
+            for stream in vbp.extract_usc_streams_from_buffer(data):
+                insts.extend(i for i in stream["insts"] if i.family == "AF32")
+        if [i.fields["op"] for i in insts] != ops or any(
+            i.fields["src_f16"] or i.fields["dst_fmt"] or i.fields["src_neg"] or i.fields["src_abs"] for i in insts
+        ):
+            raise ValueError(f"unexpected AF32 lowering: {name}")
+        words[name] = [f"0x{w:08x}" for i in insts for w in i.raw_words]
+    return {
+        "device": report["device"], "driver": report["driver"], "words": words,
+        "provenance": [f"V-PROBE:{name}" for name in expected] + ["V-HW:af32_vs_sqrt", "V-HW:af32_fs_sqrt"],
+        **summarize_sqrt_rows(report["rows"]),
+    }
 
 
 def analyze_probe_captures(capture_dirs: List[Path]) -> Dict[str, Any]:
@@ -133,7 +207,7 @@ def analyze_probe_captures(capture_dirs: List[Path]) -> Dict[str, Any]:
                     if hasattr(cf, "bank") and cf.bank == Bank.IMM:
                         if probe_id not in conv_fmt_sources[int(cf.index)]:
                             conv_fmt_sources[int(cf.index)].append(probe_id)
-                if inst.family == "AF32":
+                if inst.family == "AF32" and f.get("op") in (8, 9, 10, 11):
                     key = f"op={f.get('op')}_abs={int(bool(f.get('src_abs')))}_neg={int(bool(f.get('src_neg')))}"
                     if probe_id not in af32_mods[key]:
                         af32_mods[key].append(probe_id)
@@ -198,7 +272,8 @@ def build_manifest(
         srcs = fop_tst_sources.get(tst_id, [])
         tags = []
         if srcs:
-            tags.append(f"V-PROBE:{srcs[0]}")
+            target = f"ftst_{tst_id}_{label.lower()}"
+            tags.append(f"V-PROBE:{target if target in srcs else srcs[0]}")
         if ftst_hw_ok:
             tags.append(f"V-HW:hw_fop_tst[{tst_id}]")
         fop_tst_entries.append({
@@ -316,6 +391,8 @@ def render_proof_md(manifest: Dict[str, Any]) -> str:
         f"| `pvr_volcanic_format_table` & CSB HW | `PASS={s['hw_formats_verified']}` | `[V-HW:hw_pvr_formats]` |",
         "",
     ]
+    if "af32_sqrt" in manifest["guards"]:
+        lines.insert(-1, "| `AF32` `FSQRT` | `4` captures, `4096` inputs | [Differential and readback](AF32-SQRT.md) |")
     return "\n".join(lines)
 
 
@@ -325,6 +402,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="Directory containing captured .bin pipeline binaries")
     parser.add_argument("--hw-report", type=Path, action="append", default=[],
                         help="Path to hw_provenance_report.json")
+    parser.add_argument("--af32-dir", type=Path, help="Dedicated --af32-sqrt output directory")
     parser.add_argument("--out-json", type=Path,
                         default=REPO_ROOT / "proof" / "volcanic-provenance" / "provenance_manifest.json")
     parser.add_argument("--out-md", type=Path,
@@ -334,6 +412,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     analysis = analyze_probe_captures(args.capture_dir)
     hw_reports = [json.loads(p.read_text(encoding="utf-8")) for p in args.hw_report if p.exists()]
     manifest = build_manifest(analysis, hw_reports)
+    if args.af32_dir:
+        manifest["guards"]["af32_sqrt"] = verify_af32_sqrt(args.af32_dir)
     args.out_json.parent.mkdir(parents=True, exist_ok=True)
     args.out_json.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     args.out_md.write_text(render_proof_md(manifest), encoding="utf-8")

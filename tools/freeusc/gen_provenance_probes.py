@@ -9,7 +9,7 @@ Generates deterministic GLSL 4.60 compute and graphics shader probes under
   1. All 128 hardware Special Constants (`sc0`..`sc127`) via Stock Vulkan
      `VK_KHR_pipeline_binary` / `vkGetPipelineCacheData` captures.
   2. All 8 `FOP` comparison / min-max test ops (`fop_tst_swap`:
-     `NEQ`, `EQ`, `FMIN_TEST`, `FMAX_TEST`, `GT`, `GTE`, `LTE`, `LT`).
+     `NEQ`, `EQ`, `FMIN`, `FMAX`, `GT`, `GTE`, `LTE`, `LT`).
   3. `AF32` trigonometric source modifier behavior (`fsin`/`fcos` with `abs`/`neg`).
   4. `SMP` integer-coordinate `REPLACE` LOD behavior (`texelFetch` const & dynamic LOD).
   5. `BIT_LUT16` (`0x38`) coverage of 3-input mux and bitwise ops (confirming
@@ -338,8 +338,8 @@ def build_provenance_specs() -> Tuple[List[ProvenanceProbeSpec], Dict[str, str]]
     ftst_cases = [
         ("ftst_0_neq", 0, "(x != y) ? 1.0 : 0.0", "NEQ (tst_type=0)"),
         ("ftst_1_eq", 1, "(x == y) ? 1.0 : 0.0", "EQ (tst_type=1)"),
-        ("ftst_2_fmin", 2, "min(x, y)", "FMIN_TEST (tst_type=2)"),
-        ("ftst_3_fmax", 3, "max(x, y)", "FMAX_TEST (tst_type=3)"),
+        ("ftst_2_fmin", 2, "min(x, y)", "FMIN (tst_type=2)"),
+        ("ftst_3_fmax", 3, "max(x, y)", "FMAX (tst_type=3)"),
         ("ftst_4_gt", 4, "(x > y) ? 1.0 : 0.0", "GT (tst_type=4)"),
         ("ftst_5_gte", 5, "(x >= y) ? 1.0 : 0.0", "GTE (tst_type=5)"),
         ("ftst_6_lte", 6, "(x <= y) ? 1.0 : 0.0", "LTE (tst_type=6)"),
@@ -586,6 +586,41 @@ void main() {{
             uses_sampler=True,
         )
     )
+
+    # 8. One point per pixel in the 64x64 AF32 readback. Keep both the input
+    # and result as flat uints across stages (no interpolation or conversion).
+    for name, expr in (("rsq", "inversesqrt(x)"), ("sqrt", "sqrt(x)"), ("log2", "log2(x)"), ("pass", "x")):
+        files[f"graphics/af32_{name}.vert"] = f"""#version 460
+// SPDX-License-Identifier: Apache-2.0
+layout(location = 0) in vec2 p;
+layout(location = 0) flat out uvec2 bits;
+invariant gl_Position;
+invariant bits;
+void main() {{
+    vec2 pixel = vec2(gl_VertexIndex & 63, gl_VertexIndex >> 6);
+    gl_Position = vec4((pixel + 0.5) / 32.0 - 1.0, 0.0, 1.0);
+    gl_PointSize = 1.0;
+    float x = p.x;
+    bits = floatBitsToUint(vec2(x, {expr}));
+}}
+"""
+    for name, expr in (("pass", "bits.y"), ("sqrt", "floatBitsToUint(sqrt(uintBitsToFloat(bits.x)))")):
+        files[f"graphics/af32_{name}.frag"] = f"""#version 460
+// SPDX-License-Identifier: Apache-2.0
+layout(location = 0) flat in uvec2 bits;
+layout(location = 0) out uvec2 result;
+void main() {{
+    result = uvec2(bits.x, {expr});
+}}
+"""
+    for vs, fs in (("rsq", "pass"), ("sqrt", "pass"), ("log2", "pass"), ("pass", "sqrt")):
+        pid = f"af32_vs_{vs}" if fs == "pass" else "af32_fs_sqrt"
+        specs.append(ProvenanceProbeSpec(
+            probe_id=pid, stage="graphics", category="af32_sqrt",
+            target_symbol="pco_volcanic_encode_af32", description=f"FP32 VS {vs}, FS {fs}",
+            vert_file=f"graphics/af32_{vs}.vert", frag_file=f"graphics/af32_{fs}.frag",
+            vtx_vk_format="VK_FORMAT_R32G32_SFLOAT", color_vk_format="VK_FORMAT_R32G32_UINT",
+        ))
 
     return specs, files
 
