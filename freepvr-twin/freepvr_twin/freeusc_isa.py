@@ -126,6 +126,19 @@ class FopOp(IntEnum):
     FFRC = 11
 
 
+class FopTest(IntEnum):
+    """Canonical selectors, before the FOP_TST_SWAP wire permutation."""
+
+    NEQ = 0
+    EQ = 1
+    FMIN = 2
+    FMAX = 3
+    GT = 4
+    GTE = 5
+    LTE = 6
+    LT = 7
+
+
 class FopFmt(IntEnum):
     F16_LO = 0
     F16_HI = 1
@@ -136,7 +149,7 @@ class FopFmt(IntEnum):
 class Af32Op(IntEnum):
     FRCP = 0
     FRSQ = 1
-    OP2 = 2
+    FSQRT = 2
     FLOG = 3
     OP4 = 4
     FEXP = 5
@@ -862,8 +875,9 @@ class DecodedInst:
                 f"s0={f['src0']} s1={f['src1']} s2={f['src2']} cc={CC(f['cc']).name}"
             )
         if fam == "FOP":
+            test = f".{FopTest(f['tst_type']).name}" if f['op'] in (FopOp.FCOMP, FopOp.FMOVC) else ""
             return (
-                f"FOP.{FopOp(f['op']).name} d0={f['dst0']} s0={f['src0']} s1={f['src1']} "
+                f"FOP.{FopOp(f['op']).name}{test} d0={f['dst0']} s0={f['src0']} s1={f['src1']} "
                 f"s2={f['src2']} cc={CC(f['cc']).name} fw={f['fence_wait']}"
             )
         if fam == "AF32":
@@ -1592,7 +1606,7 @@ def encode_fop(
     _vput(w, FOP_FSET_BITS, fence_set)
     _vput(w, FOP_FWAIT_BITS, fence_wait)
     _vput(w, FOP_OP_BITS, FOP_OP_TO_RAW[int(op)])
-    _vput(w, FOP_TST_BITS, FOP_TST_SWAP[tst_type & 7])
+    _vput(w, FOP_TST_BITS, FOP_TST_SWAP[FopTest(tst_type)])
     _vput(w, FOP_CMP_BITS, cmp_mode & 3)
     f32_enc = FOP_FMT_SWAP[int(FopFmt.F32)]
     _vput(w, FOP_D0FMT_BITS, f32_enc)
@@ -1622,13 +1636,14 @@ def encode_af32(
     src_neg: bool = False,
     fence_wait: int = 0,
     fence_set: int = 0,
+    sf: int = 2,
 ) -> List[int]:
     w = [0x1A, 0, 0, 0]
     _vput(w, AF32_CC_BITS, CC_SWAPPED_ENC[int(cc)])
-    _vput(w, AF32_SF_BITS, SF_STD_ENC[2])
+    _vput(w, AF32_SF_BITS, SF_STD_ENC[sf])
     _vput(w, AF32_FSET_BITS, fence_set)
     _vput(w, AF32_FWAIT_BITS, fence_wait)
-    _vput(w, AF32_DFMT_BITS, int(FopFmt.F32))
+    _vput(w, AF32_DFMT_BITS, 0)  # AF32 F32, not the FOP format code
     _bit_set(w, 1, 3, src_abs)
     _bit_set(w, 1, 8, src_neg)
     _vput(w, AF32_OP_BITS, AF32_OP_TO_RAW[int(op)])

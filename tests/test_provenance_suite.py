@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -45,6 +47,42 @@ class TestProvenanceSuite(unittest.TestCase):
                     src = REPO_ROOT / "probes" / "provenance" / rel
                     self.assertTrue(src.exists(), f"Missing GLSL source {src}")
                     self.assertIn("SPDX-License-Identifier: Apache-2.0", src.read_text(encoding="utf-8"))
+
+    def test_fop_and_af32_evidence(self) -> None:
+        manifest = json.loads((REPO_ROOT / "proof/volcanic-provenance/provenance_manifest.json").read_text())
+        self.assertEqual([(e["tst_type"], e["name"], e["swapped_raw"]) for e in manifest["fop_tst_swap"]],
+                         vpm.FOP_TST_META)
+        guard = manifest["guards"]["af32_sqrt"]
+        specs, files = gpp.build_provenance_specs()
+        twins = [s for s in specs if s.category == "af32_sqrt"]
+        self.assertEqual({s.probe_id for s in twins}, set(guard["words"]))
+        for twin in twins:
+            for rel in (twin.vert_file, twin.frag_file):
+                self.assertEqual(files[rel], (REPO_ROOT / "probes/provenance" / rel).read_text())
+        self.assertIn("invariant bits;", files["graphics/af32_sqrt.vert"])
+        self.assertEqual(guard["words"]["af32_vs_sqrt"], ["0x8a00429a"])
+        self.assertEqual(guard["vs_ulp"], {"0": 3743, "1": 337})
+        self.assertEqual(guard["fs_ulp"], {"0": 2815, "1": 1258, "2": 7})
+
+    def test_sqrt_readback_validation(self) -> None:
+        manifest = json.loads((REPO_ROOT / "proof/volcanic-provenance/provenance_manifest.json").read_text())
+        rows = [[int(word, 16) for word in line.split()] for line in manifest["guards"]["af32_sqrt"]["edge_bits"]]
+        # Independent exact-result sweep; keep the captured edge cases.
+        seed = 29
+        for i in range(4096):
+            for shift in (13, -17, 5):
+                seed ^= (seed << shift if shift > 0 else seed >> -shift) & 0xffffffff
+            if i >= 16:
+                x = ((1 + i % 254) << 23) | (seed & 0x7fffff)
+                value, = struct.unpack("<f", struct.pack("<I", x))
+                ref, = struct.unpack("<I", struct.pack("<f", math.sqrt(value)))
+                rows.append([x, ref, ref, ref])
+        self.assertEqual(vpm.summarize_sqrt_rows(rows)["vs_ulp"], {"0": 4080})
+        for index, channel, delta in ((1, 2, 0x80000000), (11, 3, 0x400000), (25, 1, 1), (26, 2, 4)):
+            rows[index][channel] ^= delta
+            with self.assertRaises(ValueError):
+                vpm.summarize_sqrt_rows(rows)
+            rows[index][channel] ^= delta
 
     def test_c_selftest_compiles_and_passes(self) -> None:
         cc = shutil.which("cc") or shutil.which("clang")

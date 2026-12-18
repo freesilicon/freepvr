@@ -1292,13 +1292,13 @@
       "name": "EQ",
       "swapped_raw": 2,
       "provenance": [
-        "V-PROBE:conv_pck_s32_rn",
+        "V-PROBE:ftst_1_eq",
         "V-HW:hw_fop_tst[1]"
       ]
     },
     {
       "tst_type": 2,
-      "name": "FMIN_TEST",
+      "name": "FMIN",
       "swapped_raw": 1,
       "provenance": [
         "V-PROBE:ftst_2_fmin",
@@ -1307,7 +1307,7 @@
     },
     {
       "tst_type": 3,
-      "name": "FMAX_TEST",
+      "name": "FMAX",
       "swapped_raw": 3,
       "provenance": [
         "V-PROBE:ftst_3_fmax",
@@ -1346,7 +1346,7 @@
       "name": "LT",
       "swapped_raw": 7,
       "provenance": [
-        "V-PROBE:conv_pck_s32_rn",
+        "V-PROBE:ftst_7_lt",
         "V-HW:hw_fop_tst[7]"
       ]
     }
@@ -1723,6 +1723,72 @@
         "V-PROBE:bit_3in_mux",
         "V-HW:hw_bit_lut16"
       ]
+    },
+    "af32_sqrt": {
+      "device": "PowerVR C-Series CXTP-48-1536 MC1",
+      "driver": "26.1@6967606",
+      "words": {
+        "af32_vs_rsq": [
+          "0x8802429a"
+        ],
+        "af32_vs_sqrt": [
+          "0x8a00429a"
+        ],
+        "af32_vs_log2": [
+          "0x8a02429a"
+        ],
+        "af32_fs_sqrt": [
+          "0x8022449a",
+          "0x8000129a"
+        ]
+      },
+      "provenance": [
+        "V-PROBE:af32_vs_rsq",
+        "V-PROBE:af32_vs_sqrt",
+        "V-PROBE:af32_vs_log2",
+        "V-PROBE:af32_fs_sqrt",
+        "V-HW:af32_vs_sqrt",
+        "V-HW:af32_fs_sqrt"
+      ],
+      "edge_columns": [
+        "input",
+        "sqrtf",
+        "vs",
+        "fs"
+      ],
+      "edge_bits": [
+        "00000000 00000000 00000000 00000000",
+        "80000000 80000000 80000000 80000000",
+        "3f800000 3f800000 3f800000 3f800000",
+        "40000000 3fb504f3 3fb504f3 3fb504f3",
+        "40400000 3fddb3d7 3fddb3d7 3fddb3d7",
+        "40800000 40000000 40000000 40000000",
+        "3e800000 3f000000 3f000000 3f000000",
+        "1e3ce508 2edbe6ff 2edbe6ff 2edbe6ff",
+        "60ad78ec 501502f9 501502f9 501502f9",
+        "00800000 20000000 20000000 20000000",
+        "000116c2 1e3ce4e7 00000000 00000000",
+        "bf800000 7fc00000 7fc00000 7fc00000",
+        "7f800000 7f800000 7f800000 7f800000",
+        "7fc00000 7fc00000 7fc00000 7fc00000",
+        "00000001 1a3504f3 00000000 00000000",
+        "007fffff 1fffffff 00000000 00000000"
+      ],
+      "normal_sweep": 4080,
+      "vs_ulp": {
+        "0": 3743,
+        "1": 337
+      },
+      "fs_ulp": {
+        "0": 2815,
+        "1": 1258,
+        "2": 7
+      },
+      "vs_vs_fs_ulp": {
+        "0": 2769,
+        "1": 1293,
+        "2": 18
+      }
     }
   },
   "hw_reports": [

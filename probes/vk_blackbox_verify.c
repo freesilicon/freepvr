@@ -1963,6 +1963,120 @@ static void set_dyn_vp_sc(VkCommandBuffer cmd, int32_t sx, int32_t sy, uint32_t 
     vkCmdSetScissor(cmd, 0, 1, &sc);
 }
 
+/* [V-PROBE] and [V-HW] use the same stock pipeline handles. One point per
+ * pixel; the first integer channel checks input transport and coverage. */
+static bool run_af32_sqrt(const VkCtx *ctx, const GfxEnv *env, int spv_fd, int out_fd) {
+    static const struct { const char *id, *vs, *fs; } twins[] = {
+        {"af32_vs_rsq",  "af32_rsq.vert.spv",  "af32_pass.frag.spv"},
+        {"af32_vs_log2", "af32_log2.vert.spv", "af32_pass.frag.spv"},
+        {"af32_vs_sqrt", "af32_sqrt.vert.spv", "af32_pass.frag.spv"},
+        {"af32_fs_sqrt", "af32_pass.vert.spv", "af32_sqrt.frag.spv"},
+    };
+    static const uint32_t edges[] = {
+        0, 0x80000000, 0x3f800000, 0x40000000, 0x40400000, 0x40800000, 0x3e800000,
+        0x1e3ce508, 0x60ad78ec, 0x00800000, 0x000116c2, 0xbf800000, 0x7f800000,
+        0x7fc00000, 1, 0x007fffff,
+    };
+    enum { N = GFX_DIM * GFX_DIM };
+    const VkFormat fmt = VK_FORMAT_R32G32_UINT;
+    const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const GfxStateTwinDef state = {.topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST, .samples = VK_SAMPLE_COUNT_1_BIT};
+    GpuImg color = {0};
+    GpuBuf vertices = {0}, staging = {0};
+    VkRenderPass rp = VK_NULL_HANDLE;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    uint32_t results[2][N];
+    bool ok = false;
+    int fd = openat(out_fd, "af32.json", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0) return false;
+    FILE *fp = fdopen(fd, "w");
+    if (!fp) { close(fd); return false; }
+    if (!create_single_color_rp(ctx, fmt, VK_SAMPLE_COUNT_1_BIT, false, VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, &rp) ||
+        !create_gpu_img(ctx, GFX_DIM, GFX_DIM, 1, VK_SAMPLE_COUNT_1_BIT, fmt,
+                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                        VK_IMAGE_ASPECT_COLOR_BIT, &color) ||
+        !create_gpu_buf(ctx, N * 6 * sizeof(float), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host, false, &vertices) ||
+        !create_gpu_buf(ctx, N * 2 * sizeof(uint32_t), VK_BUFFER_USAGE_TRANSFER_DST_BIT, host, false, &staging))
+        goto done;
+    fb = make_fb(ctx, rp, &color.view, 1);
+    if (!fb) goto done;
+    uint32_t *v = vertices.mapped;
+    memset(v, 0, vertices.size);
+    uint32_t seed = 29;
+    for (unsigned i = 0; i < N; ++i) {
+        seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+        v[6*i] = i < sizeof(edges)/sizeof(edges[0]) ? edges[i] :
+                 (((1u + i % 254u) << 23) | (seed & 0x7fffffu));
+    }
+    fputs("{\"device\":", fp);
+    freepvr_json_escape_fputs(fp, ctx->props.deviceName);
+    fputs(",\"driver\":", fp);
+    freepvr_json_escape_fputs(fp, ctx->driver_props.driverInfo);
+    fputs(",\"pipelines\":[", fp);
+    for (unsigned t = 0; t < sizeof(twins)/sizeof(twins[0]); ++t) {
+        VkShaderModule vs = load_shader_module(ctx, spv_fd, twins[t].vs);
+        VkShaderModule fs = load_shader_module(ctx, spv_fd, twins[t].fs);
+        VkPipelineCacheCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+        VkPipelineCache cache = VK_NULL_HANDLE;
+        VkPipeline pipe = VK_NULL_HANDLE;
+        bool built = vs && fs && vkCreatePipelineCache(ctx->device, &ci, NULL, &cache) == VK_SUCCESS &&
+                     build_gfx_pipeline(ctx, env, cache, vs, fs, rp, 0, 1, true, &state, ~0u, true, &pipe);
+        if (t) fputc(',', fp);
+        if (built) dump_pipeline_artifacts(ctx, out_fd, fp, twins[t].id, "shader_pair", cache, pipe);
+        vkDestroyPipelineCache(ctx->device, cache, NULL);
+        vkDestroyShaderModule(ctx->device, vs, NULL);
+        vkDestroyShaderModule(ctx->device, fs, NULL);
+        if (!built) goto done;
+        if (t < 2) { vkDestroyPipeline(ctx->device, pipe, NULL); continue; }
+        VkCommandBuffer cmd = begin_cmd(ctx);
+        if (!cmd) { vkDestroyPipeline(ctx->device, pipe, NULL); goto done; }
+        VkClearValue clear = {.color.uint32 = {0xffffffffu, 0xffffffffu}};
+        VkRenderPassBeginInfo pass = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, rp, fb,
+                                      {{0, 0}, {GFX_DIM, GFX_DIM}}, 1, &clear};
+        vkCmdBeginRenderPass(cmd, &pass, VK_SUBPASS_CONTENTS_INLINE);
+        set_dyn_vp_sc(cmd, 0, 0, GFX_DIM, GFX_DIM);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        VkDeviceSize offset = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &vertices.buf, &offset);
+        vkCmdDraw(cmd, N, 1, 0, 0);
+        vkCmdEndRenderPass(cmd);
+        cmd_img_barrier(cmd, color.img, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        bool submitted = submit_wait_cmd(ctx, cmd);
+        vkDestroyPipeline(ctx->device, pipe, NULL);
+        if (!submitted || !readback_img(ctx, color.img, fmt, GFX_DIM, GFX_DIM, &staging)) goto done;
+        const uint32_t *pixels = staging.mapped;
+        for (unsigned i = 0; i < N; ++i) {
+            if (pixels[2*i] != v[6*i]) {
+                fprintf(stderr, "%s input %u: %08x != %08x\n", twins[t].id, i, pixels[2*i], v[6*i]);
+                goto done;
+            }
+            results[t-2][i] = pixels[2*i+1];
+        }
+    }
+    fputs("],\"rows\":[\n", fp);
+    for (unsigned i = 0; i < N; ++i) {
+        float x;
+        uint32_t ref;
+        memcpy(&x, &v[6*i], sizeof(x));
+        float root = sqrtf(x);
+        memcpy(&ref, &root, sizeof(ref));
+        fprintf(fp, "%s[%u,%u,%u,%u]\n", i ? "," : "", v[6*i], ref, results[0][i], results[1][i]);
+    }
+    fputs("]}\n", fp);
+    ok = !ferror(fp);
+done:
+    vkDestroyFramebuffer(ctx->device, fb, NULL);
+    vkDestroyRenderPass(ctx->device, rp, NULL);
+    destroy_gpu_img(ctx, &color);
+    destroy_gpu_buf(ctx, &vertices);
+    destroy_gpu_buf(ctx, &staging);
+    return fclose(fp) == 0 && ok;
+}
+
 static void px_rgba8(const void *mapped, uint32_t x, uint32_t y, uint8_t out[4]) {
     const uint8_t *p = (const uint8_t *)mapped + ((y * GFX_DIM + x) * 4u);
     memcpy(out, p, 4);
@@ -2654,7 +2768,7 @@ int main(int argc, char **argv) {
     const char *comp_dir = NULL;
     const char *gfx_dir = NULL;
     const char *out_dir = NULL;
-    bool capture_gfx = false;
+    bool capture_gfx = false, af32_sqrt = false;
     bool run_hw = false;
     uint32_t dev_idx = 0;
 
@@ -2663,15 +2777,16 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--graphics-spv-dir") == 0 && i + 1 < argc) gfx_dir = argv[++i];
         else if (strcmp(argv[i], "--out-dir") == 0 && i + 1 < argc) out_dir = argv[++i];
         else if (strcmp(argv[i], "--capture-graphics") == 0) capture_gfx = true;
+        else if (strcmp(argv[i], "--af32-sqrt") == 0) af32_sqrt = true;
         else if (strcmp(argv[i], "--run-hw") == 0) run_hw = true;
         else if (strcmp(argv[i], "--device-index") == 0 && i + 1 < argc) dev_idx = (uint32_t)strtoul(argv[++i], NULL, 10);
         else {
-            fprintf(stderr, "Usage: %s --out-dir <dir> [--compute-spv-dir <dir>] [--graphics-spv-dir <dir>] [--capture-graphics] [--run-hw] [--device-index N]\n", argv[0]);
+            fprintf(stderr, "Usage: %s --out-dir <dir> [--compute-spv-dir <dir>] [--graphics-spv-dir <dir>] [--capture-graphics] [--af32-sqrt] [--run-hw] [--device-index N]\n", argv[0]);
             return 2;
         }
     }
-    if (!out_dir || (!capture_gfx && !run_hw)) {
-        fprintf(stderr, "[err] Require --out-dir and at least one of --capture-graphics / --run-hw\n");
+    if (!out_dir || (!capture_gfx && !run_hw && !af32_sqrt) || (af32_sqrt && !gfx_dir)) {
+        fprintf(stderr, "[err] Require --out-dir and a mode; --af32-sqrt requires --graphics-spv-dir\n");
         return 2;
     }
 
@@ -2703,7 +2818,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    bool all_ok = true;
+    bool all_ok = !af32_sqrt || run_af32_sqrt(&ctx, &genv, gfx_fd, out_fd);
     if (capture_gfx) {
         if (gfx_fd < 0 || !run_capture_graphics(&ctx, &genv, gfx_fd, out_fd)) {
             all_ok = false;

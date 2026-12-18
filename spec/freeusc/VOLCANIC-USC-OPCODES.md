@@ -46,7 +46,7 @@
 |---|---|---|
 | Instruction framing | Byte-aligned groups (`hdr` + `p0`/`p1`/`p2` + `S0..S5` + `ISS` + `W0..W1`) | 1–4 × 32-bit LE dwords per single-family instruction, bit 31 EOI, default-word elision |
 | Main ALU pipelines | Split `p0` (`FMUL`/`FADD`/`FMAD`/transcendentals), `p1`, `p2_pck`/`p2_tst`/`p2_mov`, `IADD64`/`IMADD64` | Dedicated families: `ISA_FOP` (`0`), `ISA_AF32` (`13`), `ISA_INT` (`2`), `ISA_DOT8` (`1`), `ISA_MOV` (`4`) |
-| Transcendentals | `p0` (`FRCP`/`FRSQ`/`FLOG`/`FEXP`), software-lowered `FSIN`/`FCOS` | Dedicated `ISA_AF32` (`0x1a`) with native `FRCP`/`FRSQ`/`FLOG`/`FEXP`/`FSIN`/`FCOS`/`FATAN` |
+| Transcendentals | `p0` (`FRCP`/`FRSQ`/`FLOG`/`FEXP`), software-lowered `FSIN`/`FCOS` | Dedicated `ISA_AF32` (`0x1a`) with native `FRCP`/`FRSQ`/`FSQRT`/`FLOG`/`FEXP`/`FSIN`/`FCOS`/`FATAN` |
 | Bitwise unit | 5-phase `BitwiseInstGrouper` (`bm`, `sft1`, `lop`, `sft2`, `tst`) | Unified `ISA_BIT` (`0x38` 16b-LUT / `0x06` 32b-LUT) with arbitrary truth-table LUT + shift + count + dual test |
 | Pack / Unpack | Main ALU `p2_pck` (`PCK`) / `UNPCK` | `ISA_MOV` (`0x0a`) with 10-bit `conv_fmt` (`0..95`) + `ISA_FOP` (`f16` maskable) + `ISA_INT` (`f16<->u8`) |
 | Memory / Atomics | Backend `LD`/`ST`/`ATOMIC` with `drc0`/`drc1` + `WDF` | `ISA_DMA` (`0x0e`) with 40/64-bit BDA pairs, 11 `atomop`s (`ATOM32`/`ATOM64`), inline `fence_set`/`fence_wait` |
@@ -72,7 +72,7 @@
 | `fence_set` | `+0x10` | `b0->w2[1], b1->w2[4], b2->w2[5]` | `0..7` | `[V-BIN]` |
 | `fence_wait` | `+0x14` | `b0->w1[23], b1->w1[24]` | `0..3` | `[V-BIN]` |
 | **`op`** | **`+0x64`** | **`w0[7], w0[13], w0[17], w1[30]`** | **12 opcodes `0..11`** (see table below; note non-linear bit mapping!) | `[V-BIN]` |
-| `tst_type` | `+0x68` | `w1[12], w1[17:16]` | `0..7`: `0->0x0, 1->0x2, 2->0x1, 3->0x3, 4->0x4, 5->0x6, 6->0x5, 7->0x7` | `[V-BIN]` |
+| `tst_type` | `+0x68` | `w1[12], w1[16], w1[17]` | Canonical → raw: `[0,2,1,3,4,6,5,7]` | `[V-PROBE]` `[V-HW]` |
 | `cmp_mode` | `+0x6c` | `w1[21], w1[29]` | `0..3`: `0->0x0, 1->0x1, 2->0x2, 3->0x3` | `[V-BIN]` |
 | `dst0_fmt` | `+0x28` | `w0[3], w2[8]` | `0->0x0 (F16_LO)`, `1->0x2 (F16_HI)`, `2->0x1 (F32)`, `3->0x3 (F16X2)` | `[V-BIN]` |
 | `sat` (`SAT01`) | `+0x2c` | `w2[11]` | `0` = off, `1` = clamp result to `[0.0, 1.0]` | `[V-BIN]` |
@@ -95,13 +95,19 @@
 | `4` | `0x8` (`1000`) | `fdsy_fine` / `fop4` | Inline FOP from `IR 0x4d` (`DSY_FINE`; `4` emitted by `dFdy` in `g04_fs_derivatives`) | `0` | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 | `5` | `0x9` (`1001`) | `fop5` | Inline FOP from `IR 0x4e` (`3` observed in `27_subgroup_ballot_128` / `32_subgroup_ballot_alt_128`) | `0` | `[V-BIN]` `[V-PROBE]` `[OPEN]` |
 | `6` | `0xa` (`1010`) | `fop6` | Inline FOP from `IR 0x4f` (`2` observed in `27_subgroup_ballot_128` / `32_subgroup_ballot_alt_128`) | `0` | `[V-BIN]` `[V-PROBE]` `[OPEN]` |
-| `7` | `0xb` (`1011`) | `fmovc_pred` / `fmin_max` | Predicated select (`ConvertMOVC_PREDToUscasm`) & `FOP_OP=6` (`fmin`/`fmax`/`fsel`) | `184` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
+| `7` | `0xb` (`1011`) | `fmovc_pred` | Predicated select | `184` | `[V-PROBE]` `[V-HW]` |
 | `8` | `0x4` (`0100`) | `fmov` / `fbyp` / `fsat01` / `fpck_f16` | `dst0 = mod(src0)` (also `MOVPRED`, `FSAT01` with `sat=1`, maskable F16 pack, and `SLOT` cross-lane writes!) | `6,803` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
-| `9` | `0x5` (`0101`) | `fcomp` / `ftst` | Floating-point compare writing predicate `p0` (`ConvertFCOMPToUseasm`, `tst_type` from `0x313e8=[4,5,1,7,6,0,2,3]`) | `168` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
-| `10` | `0x6` (`0110`) | `fmovc` / `fmin` / `fmax` | Conditional move / min / max using `tst_type` & `cmp_mode` (`0x2d5b0=[2,3,0,1]`) | `352` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
+| `9` | `0x5` (`0101`) | `fcomp` / `ftst` | `p0 = src0 OP src2` (`src1=sc0`) | `168` | `[V-PROBE]` |
+| `10` | `0x6` (`0110`) | `fmovc` / `fmin` / `fmax` | Float result selected by `tst_type` and `cmp_mode` | `352` | `[V-PROBE]` `[V-HW]` |
 | `11` | `0x7` (`0111`) | `ffrc` / `fround` | Fractional / floor / round (`IR 0x22`, `FOP_OP=5`) | `48` | `[V-ROUNDTRIP]` |
 
-- **Compare `tst_type` (`+0x68`) Mapping (`ConvertFCOMPToUseasm` table `0x313e8`):** Maps standard float compare tests (`EQ`, `GT`, `GTE`, `LT`, `LTE`, `NEQ`, `ORD`, `UNORD` / zero-tests) via `[4, 5, 1, 7, 6, 0, 2, 3]` (`4 = true/EQ`, `5 = NEQ`, `1 = LT`, `7 = LTE`, `6 = GT`, `0 = GTE/false`, `2/3 = ordered/unordered`; verify exact polarity of `2`/`3` via bitdiff `[OPEN]`).
+**Canonical `tst_type`** (thanks to @meldrum11, [#29](https://github.com/freesilicon/freepvr/issues/29)):
+`0=NEQ (!=)`, `1=EQ (==)`, `2=FMIN`, `3=FMAX`, `4=GT (>)`, `5=GTE (>=)`, `6=LTE (<=)`, `7=LT (<)`.
+Apply the wire permutation **once**. For example, EQ is raw `2` (`w1[16]`), not raw `1`.
+The six predicate comparisons in #29 use `FCOMP`. The `ftst_*` compute probes on CXTP use
+`FMOVC` with `src0, sc0, src2`: `cmp_mode=2` returns `1.0`/`0.0`, while `cmp_mode=1`
+selects the minimum or maximum (codes 2/3, not ordered/unordered predicates).
+See [per-selector evidence](../../proof/volcanic-provenance/provenance_manifest.json) `[V-PROBE]` `[V-HW]`.
 
 #### `ISA_FOP` Operand Bitmaps (`[V-BIN]`)
 | Slot | Width | Bit Layout (`reg_bits` = `b0..bK`; `hi_bits`) | Bank Offsets (`bank: (hi, lo)`) |
@@ -114,7 +120,7 @@
 
 ---
 
-### 1.2 `ISA_AF32` — Floating-Point Transcendental Unit `[V-BIN]` `[V-PROBE]` `[V-HW]`
+### 1.2 `ISA_AF32` — Floating-Point Transcendental Unit `[V-PROBE]` `[V-HW]`
 
 - **Family ID:** `13` | **Prefix:** `W0[5:0] = 0x1a` | **Length:** `1–2` dwords
 - **Default Word:** `W1 = 0x00000200` | **Base Form:** `W0=0x0000001a, W1=0x80000000`
@@ -125,7 +131,7 @@
 | `SF` | `+0x08` | `w0[14], w1[11]` | `0->0x2, 1->0x1, 2->0x0 (NONE)` | `[V-BIN]` |
 | `fence_set` | `+0x10` | `b0->w0[21], b1->w0[24], b2->w0[28]` | `0..7` | `[V-BIN]` |
 | `fence_wait` | `+0x14` | `b0->w0[10], b1->w0[15]` | `0..3` | `[V-BIN]` |
-| `dst_fmt` | `+0x20` | `w0[18], w1[12]` | `0..3` (`0=F16_LO, 1=F16_HI, 2=F32, 3=F16X2`) | `[V-BIN]` |
+| `dst_fmt` | `+0x20` | `w0[18], w1[12]` | `0=F32` in the AF32 twins; do not reuse FOP format codes | `[V-PROBE]` `[V-HW]` |
 | `src_fmt` | `+0x2c` | `w0[6]` | `0 = F32`, `1 = F16` | `[V-BIN]` |
 | `src_elem` | `+0x30` | `w1[10]` | `0 = low F16`, `1 = high F16` (must be `0` when `src_fmt=0`) | `[V-BIN]` |
 | `src_abs` | `+0x34` | `w1[3]` | `0 = off`, `1 = abs(src)` | `[V-BIN]` |
@@ -137,7 +143,7 @@
 |---:|---:|---|---|---|
 | `0` | `0x0` | `frcp` | `IR 64 (0x40)` (`RECIP`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 | `1` | `0x2` | `frsq` | `IR 65 (0x41)` (`RSQRT`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
-| `2` | `0x4` | `af32_op2` (`fsqrt`/`fexp_neg`?) | `IR 69 (0x45)` | `[V-BIN]` `[OPEN]` |
+| `2` | `0x4` | `fsqrt` | GLSL `sqrt(x)` | `[V-PROBE]` `[V-HW]` |
 | `3` | `0x6` | `flog` (`log2`) | `IR 66 (0x42)` (`LOG`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 | `4` | `0x8` | `af32_op4` (`flog_neg`?) | `IR 67 (0x43)` | `[V-BIN]` `[OPEN]` |
 | `5` | `0xa` | `fexp` (`exp2`) | `IR 68 (0x44)` (`EXP`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
@@ -149,7 +155,14 @@
 | `11` | `0x7` | `fcos_hp` (high precision) | `IR 73 (0x49)` (`COS`, high-prec) | `[V-BIN]` |
 | `12` | `0x9` | `fatan` (`atan` core) | `IR 251 (0xfb)` (`ConvertAtanF32HWSupport`) | `[V-BIN]` |
 
-#### `ISA_AF32` Operand Bitmaps (`[V-BIN]`)
+**FSQRT** — @meldrum11 reported `0x8a80401a` on DXT in #29. With invariant vertex outputs,
+stock CXTP 26.1 emitted `0x8802429a`, `0x8a00429a`, `0x8a02429a` for `inversesqrt`, `sqrt`,
+`log2` respectively. The middle word sets just `w0[25]` in the opcode field. On 4,080 positive
+normal inputs, native VS `FSQRT` differed from `sqrtf` by at most 1 ULP vs 2 ULP for FS `FRSQ` +
+`FRCP`. Both preserved signed zero and positive infinity, returned NaN for −1 and NaN, and flushed
+all three positive subnormal inputs to zero. [Readback and reproducer](../../proof/volcanic-provenance/AF32-SQRT.md).
+
+#### `ISA_AF32` Operand Bitmaps
 - `dst` (9b): `b0->w0[7], b1->w0[8], b2->w0[16], b3->w0[20], b4->w0[30], b5->w1[2], b6->w1[6], b7->w0[26]`; `hi=w0[23]`. Banks: `4(TEMP):(0,0x00)`, `5(VI):(1,0x00)`, `2(SLOT):(1,0x80)`.
 - `src` (9b): `b0->w0[9], b1->w0[13], b2->w0[19], b3->w0[22], b4->w1[1], b5->w1[4], b6->w1[7], b7->w0[29]`; `hi=w0[27]`. Banks: `4(TEMP):(0,0x00)`, `5(VI):(1,0x00)`, `2(SLOT):(1,0x80)`.
 
@@ -681,8 +694,8 @@ All **`1,378`** shipping `DXT-48-1536` primary & secondary shaders (**`30,495`**
   5. Terminate with `ISA_CTRL` (`OP = END`).
 
 ### 6.3 Narrow `[OPEN]` Items (Non-Blocking for Phase 4; Ready for `tools/freeusc/volcanic_bitdiff.py`)
-1. `ISA_FOP` rare inline slots `op = 3, 4, 5, 6` (derivative/coarse-fine exact polarity) and `FCOMP` `tst_type` `2` vs `3` (`ORD` vs `UNORD`).
-2. `ISA_AF32` auxiliary slots `op = 2, 4, 6, 7` (rare IR `67, 69, 70, 71` variants beyond `FRCP`/`FRSQ`/`FLOG`/`FEXP`/`FSIN`/`FCOS`/`FATAN`).
+1. `ISA_FOP` rare inline slots `op = 3, 4, 5, 6` (derivative/coarse-fine exact polarity).
+2. `ISA_AF32` auxiliary slots `op = 4, 6, 7`.
 3. `ISA_INT` unused opcode slots `op = 9, 10` (0 occurrences in `rgx.sh`).
 4. `ISA_BIT` `cnt_op` (`+0x70`) 1:1 label order across `0..3` (`CBS`/`FTB`/`CTZ`/`POPCNT` permutation from `0x2ed88 = [3, 2, 0, 1]`).
 5. `ISA_SMP` 10 boolean control flags (`+0x64..+0x6d`) exact 1:1 semantic name per bit (`proj`/`fcnorm`/`nn`/`pplod`/`tao`/`soo`/`sno`/`wrt`/`array`/`intcoords`).
