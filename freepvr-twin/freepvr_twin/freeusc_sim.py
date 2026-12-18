@@ -61,6 +61,53 @@ SUBGROUP_SIZE = 128
 U32_MASK = 0xFFFFFFFF
 U64_MASK = 0xFFFFFFFFFFFFFFFF
 
+# Volcanic hardware register & upload budgets (matches Mesa PCO / Vulkan limits).
+VOLCANIC_MAX_SHARED_REGS = 512
+VOLCANIC_MAX_CONST_POOL = 256
+VOLCANIC_CONST_POOL_HEADROOM = 32
+VOLCANIC_MAX_UBO_SH_END = VOLCANIC_MAX_SHARED_REGS - VOLCANIC_CONST_POOL_HEADROOM  # 480
+VOLCANIC_MAX_DOUTD_BURSTS = 32
+VOLCANIC_MAX_UBO_SH_SPANS = 24
+VOLCANIC_MAX_UBO_SH_BURST_DWORDS = 64
+VOLCANIC_MAX_UBO_DWORDS = 16384
+VOLCANIC_CANONICAL_QNAN_U32 = 0x7FC00000
+VOLCANIC_MIN_NORMAL_F32 = 2.0**-126
+
+
+def ulp_distance_f32(a_bits: int, b_bits: int) -> int:
+    """Return distance in representable binary32 steps between two finite FP32 patterns."""
+    a = a_bits & U32_MASK
+    b = b_bits & U32_MASK
+    if a == b:
+        return 0
+    oa = (a ^ U32_MASK) if (a & 0x80000000) else (a ^ 0x80000000)
+    ob = (b ^ U32_MASK) if (b & 0x80000000) else (b ^ 0x80000000)
+    return abs(oa - ob)
+
+
+def volcanic_af32_fsqrt_u32(bits: int) -> int:
+    """Model Volcanic AF32 op=2 (FSQRT) special cases and subnormal flush.
+
+    Matches stock CXTP-48-1536 observations: exact +0/-0/+inf/NaN (canonical
+    0x7fc00000), subnormals flushed to signed zero, negative non-zero -> qNaN,
+    and mathematical sqrt rounded to binary32 for normals (hardware <= 1 ULP).
+    """
+    u = bits & U32_MASK
+    exp = (u >> 23) & 0xFF
+    frac = u & 0x7FFFFF
+    sign = (u >> 31) & 1
+    if exp == 0xFF:
+        if frac != 0 or sign:
+            return VOLCANIC_CANONICAL_QNAN_U32
+        return u  # +inf
+    if exp == 0:
+        # Zero and subnormal inputs flush to signed zero.
+        return 0x80000000 if sign else 0x00000000
+    if sign:
+        return VOLCANIC_CANONICAL_QNAN_U32
+    val = _u32_to_f32(u)
+    return _f32_to_u32(math.sqrt(val))
+
 
 # IEEE comparisons: only NEQ is true for an unordered pair.
 _FOP_COMPARE = {
@@ -582,6 +629,15 @@ def simulate_words(
     def _check_reg_fence(reg: Reg, offset: int, access: str, pc: int) -> None:
         if reg.bank == Bank.SLOT:
             _check_slot_limit(reg.index + offset, pc)
+        if reg.bank == Bank.SH:
+            sh_idx = reg.index + offset
+            if sh_idx < 0 or sh_idx >= VOLCANIC_MAX_SHARED_REGS:
+                raise _SimFault(
+                    "USC_SH_BUDGET_EXCEEDED",
+                    f"SH register sh{sh_idx} exceeds hardware limit sh0..sh{VOLCANIC_MAX_SHARED_REGS - 1} ({shader_stage}) at @{pc}",
+                    offset=pc * 4,
+                    field="shareds",
+                )
         if not pending_reg_fences or reg.bank in _UNFENCED_BANKS:
             return
         key = (reg.bank, reg.index + offset)
@@ -1058,10 +1114,25 @@ def simulate_words(
                 # Enforce hardware BRN73233: FSIN/FCOS must not fold abs/neg onto AF32
                 if op in (Af32Op.FSIN, Af32Op.FSIN_HP, Af32Op.FCOS, Af32Op.FCOS_HP) and (f["src_abs"] or f["src_neg"]):
                     raise ValueError(f"BRN73233 violation at @{inst.pc}: AF32 {Af32Op(op).name} cannot fold abs/neg")
+                if op == Af32Op.FSQRT and strict_silicon and int(f.get("dst_fmt", 0)) != 0:
+                    raise _SimFault(
+                        "USC_AF32_BAD_DST_FMT",
+                        f"AF32.FSQRT requires dst_fmt=0 (F32), got {f.get('dst_fmt')} at @{inst.pc}",
+                        offset=inst.pc * 4,
+                        field="dst_fmt",
+                    )
                 d = f["dst"]  # type: ignore[assignment]
                 s = f["src"]  # type: ignore[assignment]
                 for lane in state.active_lanes(int(f["cc"])):
-                    v = _u32_to_f32(_read_reg(s, lane))
+                    raw_s = _read_reg(s, lane) & U32_MASK
+                    if op == Af32Op.FSQRT:
+                        if f["src_abs"]:
+                            raw_s &= 0x7FFFFFFF
+                        if f["src_neg"]:
+                            raw_s ^= 0x80000000
+                        _write_reg(d, lane, volcanic_af32_fsqrt_u32(raw_s))
+                        continue
+                    v = _u32_to_f32(raw_s)
                     if f["src_abs"]:
                         v = abs(v)
                     if f["src_neg"]:
@@ -1070,12 +1141,6 @@ def simulate_words(
                         r = math.copysign(math.inf, v) if v == 0.0 else (1.0 / v)
                     elif op == Af32Op.FRSQ:
                         r = math.inf if v == 0.0 else (math.nan if v < 0.0 else 1.0 / math.sqrt(v))
-                    elif op == Af32Op.FSQRT:
-                        # Stock FP32 path flushes subnormal inputs. Model the
-                        # mathematical result, not the unit's ~1 ULP approximation.
-                        if abs(v) < 2.0**-126:
-                            v = math.copysign(0.0, v)
-                        r = math.nan if v < 0.0 else math.sqrt(v)
                     elif op == Af32Op.FLOG:
                         r = -math.inf if v == 0.0 else (math.nan if v < 0.0 else math.log2(v))
                     elif op == Af32Op.FEXP:
@@ -1729,3 +1794,493 @@ def evaluate_compute_shader(
         sram_limit_bytes=VOLCANIC_USC_DEFAULT_SRAM_LIMIT,
         est_hw_us=sim.est_hw_us,
     )
+
+
+def _div_round_up(n: int, d: int) -> int:
+    return (n + d - 1) // d if n > 0 else 0
+
+
+def _is_nonneg_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and val >= 0
+
+
+_VALID_SHADER_STAGES = frozenset({"compute", "vertex", "fragment", "geometry", "tess_ctrl", "tess_eval"})
+_SC_IMM_VALUES = frozenset(SC_TABLE)
+
+
+def audit_usc_shader_budgets(
+    spec: Dict[str, Any],
+    *,
+    words: Optional[Sequence[int]] = None,
+) -> Dict[str, Any]:
+    """Audit Volcanic bounded UBO-to-SH spans, SH budgets, and const_pool caps."""
+    diags: List[Diagnostic] = []
+    checks: Dict[str, Any] = {}
+
+    if not isinstance(spec, dict):
+        diags.append(
+            Diagnostic(
+                code="USC_BUDGET_INVALID_SPEC",
+                severity="error",
+                message=f"sh_const_pool spec must be a dict, got {type(spec).__name__}",
+                field="sh_const_pool",
+            )
+        )
+        return {"ok": False, "diagnostics": diags, "checks": checks}
+
+    stage = str(spec.get("stage", "compute")).lower()
+    if stage not in _VALID_SHADER_STAGES:
+        diags.append(
+            Diagnostic(
+                code="USC_BUDGET_INVALID_STAGE",
+                severity="error",
+                message=f"Unknown shader stage {stage!r} (expected one of {sorted(_VALID_SHADER_STAGES)})",
+                field="stage",
+            )
+        )
+    is_compute = stage == "compute"
+    checks["budget_stage"] = stage
+
+    headroom_raw = spec.get("const_pool_headroom", VOLCANIC_CONST_POOL_HEADROOM)
+    if not _is_nonneg_int(headroom_raw) or headroom_raw >= VOLCANIC_MAX_CONST_POOL:
+        diags.append(
+            Diagnostic(
+                code="USC_BUDGET_INVALID_HEADROOM",
+                severity="error",
+                message=f"const_pool_headroom={headroom_raw!r} must be an int in [0, {VOLCANIC_MAX_CONST_POOL - 1}]",
+                field="const_pool_headroom",
+            )
+        )
+        headroom = VOLCANIC_CONST_POOL_HEADROOM
+    else:
+        headroom = int(headroom_raw)
+    max_ubo_sh_end = VOLCANIC_MAX_SHARED_REGS - headroom
+
+    base_shareds_raw = spec.get("base_shareds", spec.get("shareds", 0))
+    total_shareds_raw = spec.get("shareds", base_shareds_raw)
+    if not _is_nonneg_int(base_shareds_raw) or not _is_nonneg_int(total_shareds_raw):
+        diags.append(
+            Diagnostic(
+                code="USC_SH_BUDGET_EXCEEDED",
+                severity="error",
+                message=f"shareds/base_shareds must be non-negative ints (got shareds={total_shareds_raw!r}, base_shareds={base_shareds_raw!r})",
+                field="shareds",
+            )
+        )
+        base_shareds = 0
+        total_shareds = 0
+    else:
+        base_shareds = int(base_shareds_raw)
+        total_shareds = int(total_shareds_raw)
+        if total_shareds > VOLCANIC_MAX_SHARED_REGS:
+            diags.append(
+                Diagnostic(
+                    code="USC_SH_BUDGET_EXCEEDED",
+                    severity="error",
+                    message=f"shareds={total_shareds} exceeds Volcanic limit {VOLCANIC_MAX_SHARED_REGS}",
+                    field="shareds",
+                )
+            )
+        if base_shareds > total_shareds:
+            diags.append(
+                Diagnostic(
+                    code="USC_SH_BASE_EXCEEDS_TOTAL",
+                    severity="error",
+                    message=f"base_shareds={base_shareds} exceeds declared shareds={total_shareds}",
+                    field="base_shareds",
+                )
+            )
+
+    allocated_ranges: List[Tuple[int, int, str]] = []
+    if base_shareds > 0:
+        allocated_ranges.append((0, base_shareds, "base_shareds"))
+
+    # Optional const_pool checks (inline SH pool is compute-only on Volcanic; graphics uses LIMM).
+    cp_count_raw = spec.get("const_pool_count")
+    cp_imms = spec.get("const_pool_imms")
+    if cp_imms is not None:
+        if not isinstance(cp_imms, (list, tuple)):
+            diags.append(
+                Diagnostic(
+                    code="USC_CONST_POOL_INVALID",
+                    severity="error",
+                    message="const_pool_imms must be a list/tuple of u32 ints",
+                    field="const_pool_imms",
+                )
+            )
+            cp_unique_non_sc = 0
+        else:
+            seen_non_sc: set[int] = set()
+            for idx_imm, imm in enumerate(cp_imms):
+                if not _is_nonneg_int(imm) or imm > U32_MASK:
+                    diags.append(
+                        Diagnostic(
+                            code="USC_CONST_POOL_INVALID",
+                            severity="error",
+                            message=f"const_pool_imms[{idx_imm}]={imm!r} is not a u32 int",
+                            field="const_pool_imms",
+                        )
+                    )
+                    continue
+                if imm not in _SC_IMM_VALUES:
+                    seen_non_sc.add(int(imm))
+            cp_unique_non_sc = len(seen_non_sc)
+        cp_count = cp_unique_non_sc if cp_count_raw is None else int(cp_count_raw) if _is_nonneg_int(cp_count_raw) else -1
+        if cp_count_raw is not None and cp_count != cp_unique_non_sc:
+            diags.append(
+                Diagnostic(
+                    code="USC_CONST_POOL_COUNT_MISMATCH",
+                    severity="error",
+                    message=f"const_pool_count={cp_count_raw!r} != {cp_unique_non_sc} unique non-SC immediates",
+                    field="const_pool_count",
+                )
+            )
+    elif cp_count_raw is not None:
+        if not _is_nonneg_int(cp_count_raw):
+            diags.append(
+                Diagnostic(
+                    code="USC_CONST_POOL_INVALID",
+                    severity="error",
+                    message=f"const_pool_count={cp_count_raw!r} must be a non-negative int",
+                    field="const_pool_count",
+                )
+            )
+            cp_count = -1
+        else:
+            cp_count = int(cp_count_raw)
+    else:
+        cp_count = 0
+
+    if cp_count > 0:
+        if not is_compute:
+            diags.append(
+                Diagnostic(
+                    code="USC_CONST_POOL_GRAPHICS_FORBIDDEN",
+                    severity="error",
+                    message=f"Stage {stage} must materialize inline constants via LIMM, not compute SH const_pool (count={cp_count})",
+                    field="const_pool_count",
+                )
+            )
+        if cp_count > VOLCANIC_MAX_CONST_POOL:
+            diags.append(
+                Diagnostic(
+                    code="USC_CONST_POOL_OVERFLOW",
+                    severity="error",
+                    message=f"const_pool_count={cp_count} exceeds Volcanic max {VOLCANIC_MAX_CONST_POOL}",
+                    field="const_pool_count",
+                )
+            )
+        fold_count_raw = spec.get("folded_imm_count")
+        if fold_count_raw is not None:
+            if not _is_nonneg_int(fold_count_raw) or fold_count_raw > VOLCANIC_MAX_CONST_POOL - headroom:
+                diags.append(
+                    Diagnostic(
+                        code="USC_CONST_POOL_HEADROOM_BREACH",
+                        severity="error",
+                        message=(
+                            f"folded_imm_count={fold_count_raw!r} exceeds compute folding cap "
+                            f"{VOLCANIC_MAX_CONST_POOL - headroom} (max={VOLCANIC_MAX_CONST_POOL}, headroom={headroom})"
+                        ),
+                        field="folded_imm_count",
+                    )
+                )
+        elif bool(spec.get("enforce_fold_headroom", False)) and cp_count > VOLCANIC_MAX_CONST_POOL - headroom:
+            diags.append(
+                Diagnostic(
+                    code="USC_CONST_POOL_HEADROOM_BREACH",
+                    severity="error",
+                    message=(
+                        f"const_pool_count={cp_count} breaches reserve headroom "
+                        f"(cap={VOLCANIC_MAX_CONST_POOL - headroom}, headroom={headroom})"
+                    ),
+                    field="const_pool_count",
+                )
+            )
+        if bool(spec.get("enforce_fold_headroom", False)) and spec.get("pre_const_pool_shareds") is not None:
+            pre_sh = spec["pre_const_pool_shareds"]
+            if _is_nonneg_int(pre_sh) and pre_sh >= max_ubo_sh_end:
+                diags.append(
+                    Diagnostic(
+                        code="USC_CONST_POOL_SH_HEADROOM_BREACH",
+                        severity="error",
+                        message=f"pre_const_pool_shareds={pre_sh} >= {max_ubo_sh_end} (512 - headroom={headroom})",
+                        field="pre_const_pool_shareds",
+                    )
+                )
+        cp_start_raw = spec.get("const_pool_sh_start")
+        if cp_start_raw is not None:
+            if not _is_nonneg_int(cp_start_raw):
+                diags.append(
+                    Diagnostic(
+                        code="USC_CONST_POOL_INVALID",
+                        severity="error",
+                        message=f"const_pool_sh_start={cp_start_raw!r} must be a non-negative int",
+                        field="const_pool_sh_start",
+                    )
+                )
+            else:
+                cp_start = int(cp_start_raw)
+                if bool(spec.get("uses_workgroup_id", False)) and cp_start < 8:
+                    diags.append(
+                        Diagnostic(
+                            code="USC_CONST_POOL_CLOBBERS_WGID",
+                            severity="error",
+                            message=f"const_pool_sh_start={cp_start} < 8 overlaps sh4..sh7 WorkGroupID spill layout",
+                            field="const_pool_sh_start",
+                        )
+                    )
+                if cp_start + cp_count > VOLCANIC_MAX_SHARED_REGS:
+                    diags.append(
+                        Diagnostic(
+                            code="USC_SH_BUDGET_EXCEEDED",
+                            severity="error",
+                            message=f"const_pool SH range [{cp_start}, {cp_start + cp_count}) exceeds {VOLCANIC_MAX_SHARED_REGS}",
+                            field="const_pool_sh_start",
+                        )
+                    )
+                if cp_start + cp_count > total_shareds:
+                    diags.append(
+                        Diagnostic(
+                            code="USC_SH_UNDECLARED_CONST_POOL",
+                            severity="error",
+                            message=f"const_pool SH end {cp_start + cp_count} exceeds declared shareds={total_shareds}",
+                            field="const_pool_sh_start",
+                        )
+                    )
+                allocated_ranges.append((cp_start, cp_start + cp_count, "const_pool"))
+    checks["const_pool_count"] = max(0, cp_count)
+
+    # Bounded UBO-to-SH span checks.
+    spans_raw = spec.get("ubo_sh_spans", ())
+    span_bursts = 0
+    if not isinstance(spans_raw, (list, tuple)):
+        diags.append(
+            Diagnostic(
+                code="USC_UBO_SH_SPAN_INVALID",
+                severity="error",
+                message="ubo_sh_spans must be a list/tuple",
+                field="ubo_sh_spans",
+            )
+        )
+        spans: Sequence[Any] = ()
+    else:
+        spans = spans_raw
+
+    if len(spans) > VOLCANIC_MAX_UBO_SH_SPANS:
+        diags.append(
+            Diagnostic(
+                code="USC_UBO_SH_TOO_MANY_SPANS",
+                severity="error",
+                message=f"{len(spans)} UBO-to-SH spans exceed limit {VOLCANIC_MAX_UBO_SH_SPANS}",
+                field="ubo_sh_spans",
+            )
+        )
+
+    for idx_s, sp in enumerate(spans):
+        if not isinstance(sp, dict):
+            diags.append(
+                Diagnostic(
+                    code="USC_UBO_SH_SPAN_INVALID",
+                    severity="error",
+                    message=f"ubo_sh_spans[{idx_s}] must be a dict",
+                    field=f"ubo_sh_spans[{idx_s}]",
+                )
+            )
+            continue
+        sh_start = sp.get("sh_start")
+        dw_count = sp.get("dword_count")
+        ubo_dw_off = sp.get("ubo_dword_offset", 0)
+        if not (_is_nonneg_int(sh_start) and _is_nonneg_int(dw_count) and _is_nonneg_int(ubo_dw_off)):
+            diags.append(
+                Diagnostic(
+                    code="USC_UBO_SH_SPAN_INVALID",
+                    severity="error",
+                    message=f"ubo_sh_spans[{idx_s}] sh_start/dword_count/ubo_dword_offset must be non-negative ints",
+                    field=f"ubo_sh_spans[{idx_s}]",
+                )
+            )
+            continue
+        sh_start_i, dw_count_i, ubo_dw_off_i = int(sh_start), int(dw_count), int(ubo_dw_off)
+        if dw_count_i == 0 or dw_count_i > VOLCANIC_MAX_UBO_SH_BURST_DWORDS:
+            diags.append(
+                Diagnostic(
+                    code="USC_UBO_SH_BURST_SIZE_INVALID",
+                    severity="error",
+                    message=f"ubo_sh_spans[{idx_s}] dword_count={dw_count_i} must be in 1..{VOLCANIC_MAX_UBO_SH_BURST_DWORDS}",
+                    field=f"ubo_sh_spans[{idx_s}].dword_count",
+                )
+            )
+        if "ubo_byte_offset" in sp:
+            boff = sp["ubo_byte_offset"]
+            if not _is_nonneg_int(boff) or (int(boff) & 3) != 0:
+                diags.append(
+                    Diagnostic(
+                        code="USC_UBO_SH_UNALIGNED_OFFSET",
+                        severity="error",
+                        message=f"ubo_sh_spans[{idx_s}] ubo_byte_offset={boff!r} must be 4B-aligned",
+                        field=f"ubo_sh_spans[{idx_s}].ubo_byte_offset",
+                    )
+                )
+        if ubo_dw_off_i + dw_count_i > VOLCANIC_MAX_UBO_DWORDS:
+            diags.append(
+                Diagnostic(
+                    code="USC_UBO_SH_OFFSET_OOB",
+                    severity="error",
+                    message=f"ubo_sh_spans[{idx_s}] end dword {ubo_dw_off_i + dw_count_i} exceeds {VOLCANIC_MAX_UBO_DWORDS}",
+                    field=f"ubo_sh_spans[{idx_s}].ubo_dword_offset",
+                )
+            )
+        sh_end_i = sh_start_i + dw_count_i
+        if sh_end_i > max_ubo_sh_end:
+            diags.append(
+                Diagnostic(
+                    code="USC_UBO_SH_EXCEEDS_HEADROOM",
+                    severity="error",
+                    message=f"ubo_sh_spans[{idx_s}] SH end {sh_end_i} exceeds {max_ubo_sh_end} (512 - headroom={headroom})",
+                    field=f"ubo_sh_spans[{idx_s}].sh_start",
+                )
+            )
+        if sh_end_i > total_shareds:
+            diags.append(
+                Diagnostic(
+                    code="USC_SH_UNDECLARED_SPAN",
+                    severity="error",
+                    message=f"ubo_sh_spans[{idx_s}] SH end {sh_end_i} exceeds declared shareds={total_shareds}",
+                    field=f"ubo_sh_spans[{idx_s}].sh_start",
+                )
+            )
+        if "desc_sh" in sp and sp["desc_sh"] is not None:
+            desc_sh = sp["desc_sh"]
+            if not _is_nonneg_int(desc_sh) or (not is_compute and int(desc_sh) + 4 > base_shareds):
+                diags.append(
+                    Diagnostic(
+                        code="USC_UBO_SH_DESC_OUTSIDE_BASE",
+                        severity="error",
+                        message=f"ubo_sh_spans[{idx_s}] desc_sh={desc_sh!r} (+4) exceeds graphics base_shareds={base_shareds}",
+                        field=f"ubo_sh_spans[{idx_s}].desc_sh",
+                    )
+                )
+        allocated_ranges.append((sh_start_i, sh_end_i, f"ubo_sh_spans[{idx_s}]"))
+
+        # Bounded-load tail check: mirror pvr_volcanic_ubo_dma_dwords().
+        needs_zero_tail = False
+        if "ubo_size_bytes" in sp or "ubo_base_addr" in sp:
+            base_addr = sp.get("ubo_base_addr", 1)
+            ubo_size = sp.get("ubo_size_bytes")
+            start_bytes = ubo_dw_off_i * 4
+            if not _is_nonneg_int(base_addr) or int(base_addr) == 0 or (int(base_addr) & 3) != 0:
+                valid_dw = 0
+            elif not _is_nonneg_int(ubo_size) or int(ubo_size) <= start_bytes:
+                valid_dw = 0
+            else:
+                valid_dw = min(dw_count_i, (int(ubo_size) - start_bytes) // 4)
+            if valid_dw < dw_count_i:
+                needs_zero_tail = True
+                if not bool(sp.get("has_zero_tail", False)):
+                    diags.append(
+                        Diagnostic(
+                            code="USC_UBO_BOUNDED_LOAD_MISSING_ZERO_TAIL",
+                            severity="error",
+                            message=(
+                                f"ubo_sh_spans[{idx_s}] has valid_dwords={valid_dw} < dword_count={dw_count_i} "
+                                "without has_zero_tail=True"
+                            ),
+                            field=f"ubo_sh_spans[{idx_s}].has_zero_tail",
+                        )
+                    )
+        else:
+            needs_zero_tail = bool(sp.get("has_zero_tail", is_compute))
+        span_bursts += 2 if needs_zero_tail else 1
+
+    # Detect overlapping SH allocations across base_shareds, spans, and const_pool.
+    allocated_ranges.sort(key=lambda item: (item[0], item[1]))
+    for prev, cur in zip(allocated_ranges, allocated_ranges[1:]):
+        if cur[0] < prev[1]:
+            diags.append(
+                Diagnostic(
+                    code="USC_SH_RANGE_OVERLAP",
+                    severity="error",
+                    message=f"SH range overlap: {prev[2]} [{prev[0]}, {prev[1]}) overlaps {cur[2]} [{cur[0]}, {cur[1]})",
+                    field="shareds",
+                )
+            )
+
+    # Worst-case DOUTD burst budget check (compute path reserves worst-case const_pool bursts + 1 slack).
+    base_bursts = _div_round_up(max(base_shareds, 8 if is_compute else 0), 64)
+    if "doutd_bursts" in spec and spec["doutd_bursts"] is not None:
+        total_bursts_raw = spec["doutd_bursts"]
+        if not _is_nonneg_int(total_bursts_raw):
+            total_bursts = VOLCANIC_MAX_DOUTD_BURSTS + 1
+            diags.append(
+                Diagnostic(
+                    code="USC_DOUTD_BURST_BUDGET_EXCEEDED",
+                    severity="error",
+                    message=f"doutd_bursts={total_bursts_raw!r} must be a non-negative int",
+                    field="doutd_bursts",
+                )
+            )
+        else:
+            total_bursts = int(total_bursts_raw)
+    elif is_compute:
+        cp_bursts = _div_round_up(VOLCANIC_MAX_CONST_POOL, 64) if spec.get("reserve_worst_case_const_pool", True) else _div_round_up(max(0, cp_count), 64)
+        slack = 1 if bool(spec.get("has_spill_or_gs_params", True)) else 0
+        total_bursts = base_bursts + span_bursts + cp_bursts + slack
+    else:
+        total_bursts = base_bursts + span_bursts
+    checks["doutd_bursts"] = total_bursts
+    if total_bursts > VOLCANIC_MAX_DOUTD_BURSTS:
+        diags.append(
+            Diagnostic(
+                code="USC_DOUTD_BURST_BUDGET_EXCEEDED",
+                severity="error",
+                message=f"DOUTD burst count {total_bursts} exceeds Volcanic limit {VOLCANIC_MAX_DOUTD_BURSTS}",
+                field="doutd_bursts",
+            )
+        )
+
+    # Optional decoded USC stream check: SH bounds + AF32.FSQRT dst_fmt.
+    raw_words = words if words is not None else spec.get("words")
+    if raw_words is not None:
+        insts, dec_errs = decode_stream(raw_words)
+        if dec_errs:
+            for e in dec_errs:
+                diags.append(Diagnostic(code="USC_DECODE_ERROR", severity="error", message=e, field="words"))
+        else:
+            max_sh_ref = 0
+            for inst in insts:
+                if inst.family == "AF32" and int(inst.fields["op"]) == Af32Op.FSQRT and int(inst.fields.get("dst_fmt", 0)) != 0:
+                    diags.append(
+                        Diagnostic(
+                            code="USC_AF32_BAD_DST_FMT",
+                            severity="error",
+                            message=f"AF32.FSQRT requires dst_fmt=0 (F32), got {inst.fields.get('dst_fmt')} at @{inst.pc}",
+                            offset=inst.pc * 4,
+                            field="dst_fmt",
+                        )
+                    )
+                for fv in inst.fields.values():
+                    if isinstance(fv, Reg) and fv.bank == Bank.SH:
+                        max_sh_ref = max(max_sh_ref, fv.index + 1)
+            checks["max_sh_referenced"] = max_sh_ref
+            if max_sh_ref > VOLCANIC_MAX_SHARED_REGS:
+                diags.append(
+                    Diagnostic(
+                        code="USC_SH_BUDGET_EXCEEDED",
+                        severity="error",
+                        message=f"Instruction stream references sh{max_sh_ref - 1} >= {VOLCANIC_MAX_SHARED_REGS}",
+                        field="words",
+                    )
+                )
+            elif total_shareds > 0 and max_sh_ref > total_shareds:
+                diags.append(
+                    Diagnostic(
+                        code="USC_SH_UNDECLARED_REF",
+                        severity="error",
+                        message=f"Instruction stream references sh{max_sh_ref - 1} beyond declared shareds={total_shareds}",
+                        field="words",
+                    )
+                )
+
+    ok = not any(d.severity == "error" for d in diags)
+    checks["sh_const_pool_ok"] = ok
+    return {"ok": ok, "diagnostics": diags, "checks": checks}

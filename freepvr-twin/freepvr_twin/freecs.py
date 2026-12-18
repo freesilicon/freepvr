@@ -23,7 +23,8 @@ import struct
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .freeusc_isa import validate_usc_3d_stream
+from .freeusc_isa import Bank, Reg, SR_VALID_MASK, decode_stream, validate_usc_3d_stream
+from .freeusc_sim import audit_usc_shader_budgets
 from .reward import Diagnostic, make_verdict
 
 # ---------------------------------------------------------------------------
@@ -58,6 +59,26 @@ VOLCANIC_IRQ_OS0_EVENT_CLEAR_OFFSET = 0x0BE0
 
 VALID_DCE_OPCODES = frozenset({0x01, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0C})
 VALID_DCE_TOPOLOGIES = frozenset({0, 1, 2, 4, 5, 6, 7, 9, 10, 12, 13})
+
+# Volcanic pipeline / CSB checker constants (matches Mesa volcanic csbgen + driver limits).
+VOLCANIC_MAX_COLOR_ATTACHMENTS = 8
+VOLCANIC_EOT_USC_MAX_DW = 1024
+VOLCANIC_BGND_USC_MAX_DW = 2048
+VOLCANIC_ISP_CTL_PROCESS_EMPTY_TILES = 0x40
+VOLCANIC_TESS_KICK_TRIANGLES = 2 * 1024 * 1024
+VOLCANIC_TESS_DRAW_CMD_BYTES = 64
+VOLCANIC_TESS_MIN_PATCH_VERTS = 4225    # (64 + 1)^2
+VOLCANIC_TESS_MIN_PATCH_IDXS = 24576    # 6 * 64^2
+VOLCANIC_TESS_MAX_VERTS_CAP = 262144
+VOLCANIC_TESS_MAX_IDXS_CAP = 1048576
+VOLCANIC_TESS_ARENA_BYTES = 16 * 1024 * 1024
+VOLCANIC_VISREG_MASK = 0xFFF            # BITFIELD_MASK(12)
+VOLCANIC_TA_ISPCTL_VISTEST_BIT = 15
+VOLCANIC_TA_ISPCTL_VISREG_SHIFT = 1
+VOLCANIC_TA_ISPCTL_VISREG_MASK = 0x3FFF
+VOLCANIC_TA_ISPA_PASSTYPE_SHIFT = 25
+VOLCANIC_TA_ISPA_TAGWRITE_DISABLE_BIT = 24
+VOLCANIC_TA_ISPA_DWRITE_DISABLE_BIT = 21
 DCE_NON_INDEXED_ARG_DESC = 0x1000000000000000
 DCE_INDEXED_ARG_DESC = (0x0000000000000000, 0x2000000000000004)
 DCE_HANDLE_VA_LIMIT = 1 << 35  # 32 GiB lower window for (va >> 3) in [31:0]
@@ -2871,6 +2892,705 @@ def validate_mmuv4(
 
 
 # ---------------------------------------------------------------------------
+# 8. Volcanic Pipeline / CSB Invariant Checkers (v2)
+# ---------------------------------------------------------------------------
+
+def _calc_volcanic_tess_limits(patches: int, stride: int, level: int, points: bool) -> Tuple[int, int]:
+    """Mirror Volcanic tessellation buffer sizing for dynamic or fixed-level patches."""
+    n = level if level > 0 else 16
+    vertices = patches * (n + 1) * (n + 1)
+    indices = patches * 6 * n * n
+    cap = max(VOLCANIC_TESS_MIN_PATCH_VERTS, min(VOLCANIC_TESS_MAX_VERTS_CAP, VOLCANIC_TESS_ARENA_BYTES // max(stride, 16)))
+    alloc_vtx = min(max(vertices, VOLCANIC_TESS_MIN_PATCH_VERTS), cap)
+    alloc_idx = 0 if points else min(max(indices, VOLCANIC_TESS_MIN_PATCH_IDXS), VOLCANIC_TESS_MAX_IDXS_CAP)
+    return alloc_vtx, alloc_idx
+
+
+def _decode_ppp_ispa_ispctl(words: Sequence[int]) -> Tuple[Optional[int], Optional[int]]:
+    """Extract (ispctl, ispa_front) from a Volcanic PPP_STATE packet when present."""
+    if not words:
+        return None, None
+    hdr = words[0]
+    exp_dw = ppp_expected_dwords(hdr)
+    if len(words) != exp_dw:
+        return None, None
+    cur = 1
+    ispctl: Optional[int] = None
+    ispa: Optional[int] = None
+    if hdr & (1 << 0):
+        ispctl = words[cur]
+        cur += 1
+    if hdr & (1 << 1):
+        ispa = words[cur]
+    return ispctl, ispa
+
+
+def validate_depth_only_no_fs(spec: Any, diags: List[Diagnostic], checks: Dict[str, Any]) -> None:
+    """Validate depth-only / no-FS (!has_fs_pds) tag-write, passtype, and NOP PDS invariants."""
+    ok = True
+    if not isinstance(spec, dict):
+        _err(diags, "ISP_NOFS_INVALID_SECTION", "depth_only_no_fs must be a dict", field="depth_only_no_fs")
+        checks["depth_only_no_fs_ok"] = False
+        return
+
+    has_fs_pds = bool(spec.get("has_fs_pds", False))
+    rasterizer_discard = bool(spec.get("rasterizer_discard", False))
+    passtype = _as_int(spec.get("passtype"), min_val=0, max_val=7) if "passtype" in spec else None
+    tag_write_disable = spec.get("tag_write_disable")
+    depth_write_disable = spec.get("depth_write_disable")
+
+    # Cross-check raw Volcanic PPP_STATE words when supplied.
+    if "ppp_words" in spec and spec["ppp_words"] is not None:
+        ppp_w, ppp_err, ppp_msg = _safe_u32_list(spec["ppp_words"])
+        if ppp_err is not None or ppp_w is None:
+            ok = False
+            _err(diags, "ISP_NOFS_INVALID_PPP", f"depth_only_no_fs.ppp_words invalid: {ppp_msg}", field="depth_only_no_fs.ppp_words")
+        else:
+            _, ispa = _decode_ppp_ispa_ispctl(ppp_w)
+            if ispa is None:
+                ok = False
+                _err(diags, "ISP_NOFS_INVALID_PPP", "depth_only_no_fs.ppp_words missing valid TA_STATE_ISPA", field="depth_only_no_fs.ppp_words")
+            else:
+                raw_passtype = (ispa >> VOLCANIC_TA_ISPA_PASSTYPE_SHIFT) & 0x7
+                raw_twd = bool((ispa >> VOLCANIC_TA_ISPA_TAGWRITE_DISABLE_BIT) & 1)
+                raw_dwd = bool((ispa >> VOLCANIC_TA_ISPA_DWRITE_DISABLE_BIT) & 1)
+                if passtype is not None and passtype != raw_passtype:
+                    ok = False
+                    _err(
+                        diags,
+                        "ISP_NOFS_PPP_MISMATCH",
+                        f"TA_STATE_ISPA.passtype={raw_passtype} mismatches declared passtype={passtype}",
+                        field="TA_STATE_ISPA.passtype",
+                    )
+                if tag_write_disable is not None and bool(tag_write_disable) != raw_twd:
+                    ok = False
+                    _err(
+                        diags,
+                        "ISP_NOFS_PPP_MISMATCH",
+                        f"TA_STATE_ISPA.tagwritedisable={int(raw_twd)} mismatches declared tag_write_disable={bool(tag_write_disable)}",
+                        field="TA_STATE_ISPA.tagwritedisable",
+                    )
+                passtype = raw_passtype
+                tag_write_disable = raw_twd
+                if depth_write_disable is None:
+                    depth_write_disable = raw_dwd
+
+    if not has_fs_pds or rasterizer_discard:
+        if passtype != 0:
+            ok = False
+            _err(
+                diags,
+                "ISP_NOFS_INVALID_PASSTYPE",
+                f"Depth-only/no-FS or rasterizer-discard draw must use passtype=0 (OPAQUE), got {passtype!r}",
+                field="TA_STATE_ISPA.passtype",
+            )
+        if tag_write_disable is not True:
+            ok = False
+            _err(
+                diags,
+                "ISP_NOFS_TAG_WRITE_ENABLED",
+                "Depth-only/no-FS or rasterizer-discard draw must set TA_STATE_ISPA.tagwritedisable=1 to avoid 3D DM lockup",
+                field="TA_STATE_ISPA.tagwritedisable",
+            )
+
+    if not has_fs_pds:
+        pds_data_addr = _as_int(spec.get("fs_pds_data_addr"), min_val=0)
+        pds_data_bytes = _as_int(spec.get("fs_pds_data_size_bytes"), min_val=0)
+        pds_code_bytes = _as_int(spec.get("fs_pds_code_size_bytes"), min_val=0)
+        if (
+            bool(spec.get("is_code_only_nop_offset", False))
+            or pds_data_addr is None
+            or pds_data_addr == 0
+            or (pds_data_addr & 0xF) != 0
+            or pds_data_bytes is None
+            or pds_data_bytes < 32
+            or pds_code_bytes is None
+            or pds_code_bytes < 4
+        ):
+            ok = False
+            _err(
+                diags,
+                "PPP_NOFS_INVALID_PDS_NOP",
+                "No-FS draw PSTBL ENTRY0 must point to a 16B-aligned combined Fragment-Primary NOP PDS program (>=32B data + >=4B code)",
+                field="depth_only_no_fs.fs_pds_data_addr",
+            )
+
+    if bool(spec.get("depth_write_enable", False)) and depth_write_disable is True:
+        ok = False
+        _err(
+            diags,
+            "ISP_NOFS_DEPTH_WRITE_CONFLICT",
+            "Depth-write enabled draw has TA_STATE_ISPA.dwritedisable=1",
+            field="TA_STATE_ISPA.dwritedisable",
+        )
+    if bool(spec.get("stencil_write_enable", False)) and spec.get("stencil_test_enable") is False:
+        _warn(
+            diags,
+            "ISP_NOFS_STENCIL_DISABLED",
+            "stencil_write_enable=True while stencil_test_enable=False",
+            field="depth_only_no_fs.stencil_test_enable",
+        )
+
+    checks["depth_only_no_fs_ok"] = ok
+
+
+def validate_mrt_tilebuf_bgnd(spec: Any, diags: List[Diagnostic], checks: Dict[str, Any]) -> None:
+    """Validate Volcanic 8-RT MRT, tile-buffer EOT/BGND bounds, empty-tile flag, and pixel merging."""
+    ok = True
+    if not isinstance(spec, dict):
+        _err(diags, "MRT_INVALID_SECTION", "mrt_tilebuf_bgnd must be a dict", field="mrt_tilebuf_bgnd")
+        checks["mrt_tilebuf_bgnd_ok"] = False
+        return
+
+    rt_count_raw = spec.get("rt_count")
+    attachments = spec.get("attachments")
+    pout_dwords_raw = spec.get("pout_dwords")
+
+    if attachments is not None:
+        if not isinstance(attachments, (list, tuple)) or not attachments:
+            ok = False
+            _err(diags, "MRT_INVALID_SECTION", "attachments must be a non-empty list", field="mrt_tilebuf_bgnd.attachments")
+            rt_count = 0
+            calc_pout_dw = 0
+        else:
+            rt_count = len(attachments)
+            calc_pout_dw = 0
+            for idx_a, att in enumerate(attachments):
+                dw = _as_int(att.get("dwords") if isinstance(att, dict) else att, min_val=1, max_val=4)
+                if dw is None:
+                    ok = False
+                    _err(diags, "MRT_INVALID_SECTION", f"attachments[{idx_a}] dwords must be in 1..4", field=f"mrt_tilebuf_bgnd.attachments[{idx_a}]")
+                else:
+                    calc_pout_dw += dw
+            if rt_count_raw is not None and _as_int(rt_count_raw, min_val=0) != rt_count:
+                ok = False
+                _err(diags, "MRT_RT_COUNT_MISMATCH", f"rt_count={rt_count_raw!r} != len(attachments)={rt_count}", field="mrt_tilebuf_bgnd.rt_count")
+    else:
+        rt_count = _as_int(rt_count_raw, min_val=1) or 0
+        if rt_count_raw is None or rt_count == 0:
+            ok = False
+            _err(diags, "MRT_RT_COUNT_INVALID", f"rt_count must be in 1..{VOLCANIC_MAX_COLOR_ATTACHMENTS}, got {rt_count_raw!r}", field="mrt_tilebuf_bgnd.rt_count")
+        calc_pout_dw = _as_int(pout_dwords_raw, min_val=0) or 0
+
+    if rt_count > VOLCANIC_MAX_COLOR_ATTACHMENTS:
+        ok = False
+        _err(
+            diags,
+            "MRT_RT_COUNT_EXCEEDED",
+            f"rt_count={rt_count} exceeds Volcanic max {VOLCANIC_MAX_COLOR_ATTACHMENTS}",
+            field="mrt_tilebuf_bgnd.rt_count",
+        )
+
+    pout_dw = _as_int(pout_dwords_raw, min_val=0) if pout_dwords_raw is not None else calc_pout_dw
+    if pout_dw is None:
+        ok = False
+        _err(diags, "MRT_INVALID_SECTION", f"pout_dwords={pout_dwords_raw!r} must be a non-negative int", field="mrt_tilebuf_bgnd.pout_dwords")
+        pout_dw = calc_pout_dw
+    elif attachments is not None and pout_dwords_raw is not None and pout_dw < calc_pout_dw:
+        ok = False
+        _err(diags, "MRT_POUT_DW_UNDERALLOCATED", f"pout_dwords={pout_dw} < sum(attachments.dwords)={calc_pout_dw}", field="mrt_tilebuf_bgnd.pout_dwords")
+
+    if pout_dw > 4:
+        if "pout_ctrl_width" in spec:
+            pw = _as_int(spec["pout_ctrl_width"], min_val=0, max_val=3)
+            if pw is None or pw < 2:
+                ok = False
+                _err(
+                    diags,
+                    "MRT_8DW_POUT_WIDTH_MISMATCH",
+                    f"pout_dwords={pout_dw} (>4) requires CR_USC_PIXEL_OUTPUT_CTRL.width>=2 (8DW mode), got {spec['pout_ctrl_width']!r}",
+                    field="CR_USC_PIXEL_OUTPUT_CTRL.width",
+                )
+        if "isp_xtp_pipe_enable" in spec:
+            pm = _as_int(spec["isp_xtp_pipe_enable"], min_val=0)
+            if pm != 2:
+                ok = False
+                _err(
+                    diags,
+                    "MRT_8DW_ISP_PIPE_MISMATCH",
+                    f"pout_dwords={pout_dw} (>4) requires CR_ISP_XTP_PIPE_ENABLE=2 (8DW mode), got {spec['isp_xtp_pipe_enable']!r}",
+                    field="CR_ISP_XTP_PIPE_ENABLE",
+                )
+
+    if pout_dw > 8 and "tile_buffer_count" in spec:
+        needed_tb = (pout_dw - 8 + 7) // 8
+        tb_cnt = _as_int(spec["tile_buffer_count"], min_val=0)
+        if tb_cnt is None or tb_cnt < needed_tb:
+            ok = False
+            _err(
+                diags,
+                "MRT_TILE_BUFFER_UNDERALLOCATED",
+                f"pout_dwords={pout_dw} requires >= {needed_tb} tile buffer(s), got {spec['tile_buffer_count']!r}",
+                field="mrt_tilebuf_bgnd.tile_buffer_count",
+            )
+
+    # EOT USC size, stream validity, and multi-slab tile-buffer drain invariants.
+    if "eot_usc_words" in spec and spec["eot_usc_words"] is not None:
+        eot_w, eot_err, eot_msg = _safe_u32_list(spec["eot_usc_words"])
+        if eot_err is not None or eot_w is None:
+            ok = False
+            _err(diags, "PBE_EOT_USC_OVERFLOW", f"eot_usc_words invalid: {eot_msg}", field="mrt_tilebuf_bgnd.eot_usc_words")
+        else:
+            if len(eot_w) > VOLCANIC_EOT_USC_MAX_DW:
+                ok = False
+                _err(
+                    diags,
+                    "PBE_EOT_USC_OVERFLOW",
+                    f"eot_usc_words length {len(eot_w)} exceeds PVR_VOLCANIC_EOT_USC_MAX_DW={VOLCANIC_EOT_USC_MAX_DW}",
+                    field="mrt_tilebuf_bgnd.eot_usc_words",
+                )
+            u_ok, u_errs = validate_usc_3d_stream(eot_w, require_end=True, fbcdc_active=bool(spec.get("fbcdc_active", False)))
+            if not u_ok:
+                ok = False
+                for e in u_errs:
+                    _err(diags, "PBE_EOT_WOP_ORDER_INVALID", f"eot_usc_words: {e}", field="mrt_tilebuf_bgnd.eot_usc_words")
+    elif "eot_usc_dwords" in spec:
+        eot_dw = _as_int(spec["eot_usc_dwords"], min_val=0)
+        if eot_dw is None or eot_dw > VOLCANIC_EOT_USC_MAX_DW:
+            ok = False
+            _err(
+                diags,
+                "PBE_EOT_USC_OVERFLOW",
+                f"eot_usc_dwords={spec['eot_usc_dwords']!r} exceeds PVR_VOLCANIC_EOT_USC_MAX_DW={VOLCANIC_EOT_USC_MAX_DW}",
+                field="mrt_tilebuf_bgnd.eot_usc_dwords",
+            )
+
+    tile_tb_regs = _as_int(spec.get("tile_buffer_regs"), min_val=0) or 0
+    tile_data_bytes = _as_int(spec.get("tile_data_bytes"), min_val=0) or 0
+    if tile_tb_regs > 0 and tile_data_bytes > 512:
+        exp_elems = (tile_data_bytes + 511) // 512
+        if "eot_dma_elem_count" in spec:
+            got_elems = _as_int(spec["eot_dma_elem_count"], min_val=0)
+            if got_elems != exp_elems:
+                ok = False
+                _err(
+                    diags,
+                    "PBE_EOT_SLAB_COUNT_MISMATCH",
+                    f"Multi-slab tile-buffer EOT elem_count={spec['eot_dma_elem_count']!r} != ceil({tile_data_bytes}/512)={exp_elems}",
+                    field="mrt_tilebuf_bgnd.eot_dma_elem_count",
+                )
+        if "eot_uscs_per_tile" in spec:
+            upt = _as_int(spec["eot_uscs_per_tile"], min_val=0)
+            if upt != 1:
+                ok = False
+                _err(
+                    diags,
+                    "PBE_EOT_USCS_PER_TILE_INVALID",
+                    f"Multi-slab tile-buffer EOT requires uscs_per_tile=1, got {spec['eot_uscs_per_tile']!r}",
+                    field="mrt_tilebuf_bgnd.eot_uscs_per_tile",
+                )
+
+    # BGND USC size, stream validity, and CLEAR_ONLY tile-buffer mask predicate.
+    if "bgnd_usc_words" in spec and spec["bgnd_usc_words"] is not None:
+        bgnd_w, bgnd_err, bgnd_msg = _safe_u32_list(spec["bgnd_usc_words"])
+        if bgnd_err is not None or bgnd_w is None:
+            ok = False
+            _err(diags, "PBE_BGND_USC_OVERFLOW", f"bgnd_usc_words invalid: {bgnd_msg}", field="mrt_tilebuf_bgnd.bgnd_usc_words")
+        else:
+            if len(bgnd_w) > VOLCANIC_BGND_USC_MAX_DW:
+                ok = False
+                _err(
+                    diags,
+                    "PBE_BGND_USC_OVERFLOW",
+                    f"bgnd_usc_words length {len(bgnd_w)} exceeds PVR_VOLCANIC_BGND_USC_MAX_DW={VOLCANIC_BGND_USC_MAX_DW}",
+                    field="mrt_tilebuf_bgnd.bgnd_usc_words",
+                )
+            u_ok, u_errs = validate_usc_3d_stream(bgnd_w, require_end=True, fbcdc_active=bool(spec.get("fbcdc_active", False)))
+            if not u_ok:
+                ok = False
+                for e in u_errs:
+                    _err(diags, "PBE_BGND_USC_INVALID", f"bgnd_usc_words: {e}", field="mrt_tilebuf_bgnd.bgnd_usc_words")
+            if bool(spec.get("bgnd_tilebuf_clear", False)):
+                insts, dec_errs = decode_stream(bgnd_w)
+                if not dec_errs:
+                    for inst in insts:
+                        if any(
+                            isinstance(fv, Reg) and fv.bank == Bank.SR and fv.index == SR_VALID_MASK
+                            for fv in inst.fields.values()
+                        ):
+                            ok = False
+                            _err(
+                                diags,
+                                "PBE_BGND_WRONG_CLEAR_MASK",
+                                f"BGND tile-buffer clear references sr{SR_VALID_MASK} (VALID_MASK) at @{inst.pc}; predicate DMA.ST/IDF with EXEC_MASK",
+                                offset=inst.pc * 4,
+                                field="mrt_tilebuf_bgnd.bgnd_usc_words",
+                            )
+                            break
+    elif "bgnd_usc_dwords" in spec:
+        bgnd_dw = _as_int(spec["bgnd_usc_dwords"], min_val=0)
+        if bgnd_dw is None or bgnd_dw > VOLCANIC_BGND_USC_MAX_DW:
+            ok = False
+            _err(
+                diags,
+                "PBE_BGND_USC_OVERFLOW",
+                f"bgnd_usc_dwords={spec['bgnd_usc_dwords']!r} exceeds PVR_VOLCANIC_BGND_USC_MAX_DW={VOLCANIC_BGND_USC_MAX_DW}",
+                field="mrt_tilebuf_bgnd.bgnd_usc_dwords",
+            )
+
+    if bool(spec.get("bgnd_uses_sr_valid_mask", False)) and bool(spec.get("bgnd_tilebuf_clear", True)):
+        ok = False
+        _err(
+            diags,
+            "PBE_BGND_WRONG_CLEAR_MASK",
+            "BGND tile-buffer clear must predicate DMA.ST/IDF with EXEC_MASK, not sr48 (VALID_MASK)",
+            field="mrt_tilebuf_bgnd.bgnd_uses_sr_valid_mask",
+        )
+
+    # CR_ISP_CTL.process_empty_tiles (0x40) consistency.
+    if "isp_ctl_mode" in spec and "has_clear_or_resolve" in spec:
+        isp_mode = _as_int(spec["isp_ctl_mode"], min_val=0)
+        need_empty = bool(spec["has_clear_or_resolve"])
+        if isp_mode is None:
+            ok = False
+            _err(diags, "ISP_EMPTY_TILES_INVALID", f"isp_ctl_mode={spec['isp_ctl_mode']!r} invalid", field="mrt_tilebuf_bgnd.isp_ctl_mode")
+        else:
+            has_bit = bool(isp_mode & VOLCANIC_ISP_CTL_PROCESS_EMPTY_TILES)
+            if need_empty and not has_bit:
+                ok = False
+                _err(
+                    diags,
+                    "ISP_EMPTY_TILES_SKIP_WITH_CLEAR",
+                    f"CR_ISP_CTL mode 0x{isp_mode:x} clears process_empty_tiles (0x40) despite active clear or resolve attachment",
+                    field="CR_ISP_CTL.process_empty_tiles",
+                )
+            elif not need_empty and has_bit:
+                _warn(
+                    diags,
+                    "ISP_EMPTY_TILES_WASTE",
+                    f"CR_ISP_CTL mode 0x{isp_mode:x} sets process_empty_tiles (0x40) with no clear or resolve attachment",
+                    field="CR_ISP_CTL.process_empty_tiles",
+                )
+
+    # Job-level disable_pixel_merging invariant.
+    if "disable_pixel_merging" in spec:
+        samples = _as_int(spec.get("samples", 1), min_val=1) or 1
+        dpm = bool(spec["disable_pixel_merging"])
+        fs_sample_rate = bool(spec.get("fs_sample_rate", False))
+        a2c = bool(spec.get("alpha_to_coverage", False))
+        must_disable = samples > 1 or fs_sample_rate or a2c
+        if must_disable and not dpm:
+            ok = False
+            _err(
+                diags,
+                "ISP_PIXEL_MERGING_UNSAFE_JOB",
+                f"disable_pixel_merging=False is unsafe with samples={samples}, fs_sample_rate={fs_sample_rate}, alpha_to_coverage={a2c}",
+                field="mrt_tilebuf_bgnd.disable_pixel_merging",
+            )
+        elif not must_disable and dpm and (
+            bool(spec.get("fs_uses_depth_feedback", False)) or bool(spec.get("fs_writes_memory", False))
+        ):
+            _warn(
+                diags,
+                "ISP_PIXEL_MERGING_OVER_SERIALIZED",
+                "Single-sample depth-feedback or shader memory writes should keep job pixel merging enabled (DEPTH_FEEDBACK already disables triangle merging per draw)",
+                field="mrt_tilebuf_bgnd.disable_pixel_merging",
+            )
+
+    checks["mrt_tilebuf_bgnd_ok"] = ok
+
+
+def validate_sh_const_pool_budget(spec: Any, diags: List[Diagnostic], checks: Dict[str, Any]) -> None:
+    """Validate compute/graphics SH-span budgets and const_pool caps via freeusc_sim."""
+    res = audit_usc_shader_budgets(spec)
+    diags.extend(res["diagnostics"])
+    checks.update(res["checks"])
+
+
+def validate_tess_and_occlusion(payload: Dict[str, Any], diags: List[Diagnostic], checks: Dict[str, Any]) -> None:
+    """Validate Volcanic dynamic tessellation bounds/overflow-replay and ISP occlusion queries."""
+    if "tess" in payload:
+        ok_t = True
+        tess = payload["tess"]
+        if not isinstance(tess, dict):
+            ok_t = False
+            _err(diags, "TESS_INVALID_SECTION", "tess must be a dict", field="tess")
+        else:
+            patches = _as_int(tess.get("patch_count", 1), min_val=1)
+            stride = _as_int(tess.get("tes_stride_bytes", 16), min_val=1)
+            level = _as_int(tess.get("grid_level", 0), min_val=0)
+            point_mode = bool(tess.get("point_mode", False))
+            grid_mode = bool(tess.get("grid_mode", False))
+            has_gs = bool(tess.get("has_gs", False))
+            xfb_active = bool(tess.get("xfb_active", False))
+            if patches is None or stride is None or level is None:
+                ok_t = False
+                _err(diags, "TESS_INVALID_SECTION", "patch_count, tes_stride_bytes, and grid_level must be valid ints", field="tess")
+            else:
+                exp_vtx, exp_idx = _calc_volcanic_tess_limits(patches, stride, level, point_mode)
+                cap_vtx = max(
+                    VOLCANIC_TESS_MIN_PATCH_VERTS,
+                    min(VOLCANIC_TESS_MAX_VERTS_CAP, VOLCANIC_TESS_ARENA_BYTES // max(stride, 16)),
+                )
+                checks["tess_expected_vtx"] = exp_vtx
+                checks["tess_expected_idx"] = exp_idx
+
+                if grid_mode:
+                    if has_gs or xfb_active:
+                        ok_t = False
+                        _err(
+                            diags,
+                            "TESS_GRID_FORBIDDEN_WITH_GS_XFB",
+                            "Regular 16-bit tessellation grid path cannot be used with GS or transform feedback",
+                            field="tess.grid_mode",
+                        )
+                    if not (2 <= level <= 64):
+                        ok_t = False
+                        _err(
+                            diags,
+                            "TESS_GRID_LEVEL_OUT_OF_RANGE",
+                            f"Regular tessellation grid level={level} must be in 2..64",
+                            field="tess.grid_level",
+                        )
+                    else:
+                        edge = level + 1
+                        verts_per_patch = edge * edge
+                        max_batch = 65536 // verts_per_patch
+                        batch = _as_int(tess.get("grid_batch_patches", min(patches, max_batch)), min_val=1)
+                        if batch is None or batch * verts_per_patch > 65536:
+                            ok_t = False
+                            _err(
+                                diags,
+                                "TESS_GRID_INDEX16_OVERFLOW",
+                                f"grid_batch_patches={tess.get('grid_batch_patches')!r} * {verts_per_patch} verts exceeds 16-bit index limit 65536",
+                                field="tess.grid_batch_patches",
+                            )
+                        if "alloc_vtx" in tess:
+                            got_vtx = _as_int(tess["alloc_vtx"], min_val=0)
+                            if got_vtx != patches * verts_per_patch:
+                                ok_t = False
+                                _err(
+                                    diags,
+                                    "TESS_GRID_VTX_MISMATCH",
+                                    f"grid alloc_vtx={tess['alloc_vtx']!r} != {patches} * ({edge}^2)={patches * verts_per_patch}",
+                                    field="tess.alloc_vtx",
+                                )
+                        if "alloc_idx" in tess and _as_int(tess["alloc_idx"], min_val=0) != 0:
+                            ok_t = False
+                            _err(
+                                diags,
+                                "TESS_NONZERO_IDX_BUDGET",
+                                f"grid_mode uses shared read-only IBO and must set alloc_idx=0, got {tess['alloc_idx']!r}",
+                                field="tess.alloc_idx",
+                            )
+                else:
+                    if "alloc_vtx" in tess:
+                        got_vtx = _as_int(tess["alloc_vtx"], min_val=0)
+                        if got_vtx is None or got_vtx < VOLCANIC_TESS_MIN_PATCH_VERTS:
+                            ok_t = False
+                            _err(
+                                diags,
+                                "TESS_VTX_UNDER_MIN_PATCH",
+                                f"alloc_vtx={tess['alloc_vtx']!r} < {VOLCANIC_TESS_MIN_PATCH_VERTS} (one 64x64 patch minimum for replay)",
+                                field="tess.alloc_vtx",
+                            )
+                        elif got_vtx > cap_vtx:
+                            ok_t = False
+                            _err(
+                                diags,
+                                "TESS_VTX_EXCEEDS_CAP",
+                                f"alloc_vtx={got_vtx} exceeds arena cap {cap_vtx} (stride={stride}B)",
+                                field="tess.alloc_vtx",
+                            )
+                    if "alloc_idx" in tess:
+                        got_idx = _as_int(tess["alloc_idx"], min_val=0)
+                        if point_mode and got_idx != 0:
+                            ok_t = False
+                            _err(
+                                diags,
+                                "TESS_NONZERO_IDX_BUDGET",
+                                f"point_mode tessellation must set alloc_idx=0, got {tess['alloc_idx']!r}",
+                                field="tess.alloc_idx",
+                            )
+                        elif not point_mode and (got_idx is None or got_idx > VOLCANIC_TESS_MAX_IDXS_CAP):
+                            ok_t = False
+                            _err(
+                                diags,
+                                "TESS_IDX_EXCEEDS_CAP",
+                                f"alloc_idx={tess['alloc_idx']!r} exceeds cap {VOLCANIC_TESS_MAX_IDXS_CAP}",
+                                field="tess.alloc_idx",
+                            )
+
+                if "draw_cmd_header_bytes" in tess:
+                    hdr_b = _as_int(tess["draw_cmd_header_bytes"], min_val=0)
+                    if hdr_b != VOLCANIC_TESS_DRAW_CMD_BYTES:
+                        ok_t = False
+                        _err(
+                            diags,
+                            "TESS_DRAW_CMD_SIZE_MISMATCH",
+                            f"draw_cmd_header_bytes={tess['draw_cmd_header_bytes']!r} != cache-line size {VOLCANIC_TESS_DRAW_CMD_BYTES}",
+                            field="tess.draw_cmd_header_bytes",
+                        )
+
+                if bool(tess.get("overflow_replay", False)):
+                    if not bool(tess.get("replay_private_header", False)):
+                        ok_t = False
+                        _err(
+                            diags,
+                            "TESS_REPLAY_SHARED_HEADER",
+                            "Overflow replay chunks must use private replay headers (replay_private_header=True)",
+                            field="tess.replay_private_header",
+                        )
+                    if bool(tess.get("gpu_ordered_chunks", False)) and (has_gs or xfb_active):
+                        ok_t = False
+                        _err(
+                            diags,
+                            "TESS_REPLAY_UNSUPPORTED_WITH_GS_XFB",
+                            "GPU-ordered overflow replay chunks are forbidden when GS or transform feedback is active",
+                            field="tess.gpu_ordered_chunks",
+                        )
+                    if "alloc_vtx" in tess and (_as_int(tess["alloc_vtx"], min_val=0) or 0) < VOLCANIC_TESS_MIN_PATCH_VERTS:
+                        ok_t = False
+                        _err(
+                            diags,
+                            "TESS_VTX_UNDER_MIN_PATCH",
+                            f"Overflow replay requires alloc_vtx >= {VOLCANIC_TESS_MIN_PATCH_VERTS}",
+                            field="tess.alloc_vtx",
+                        )
+
+                if "tess_triangles" in tess:
+                    tris = _as_int(tess["tess_triangles"], min_val=0)
+                    if tris is not None and tris > VOLCANIC_TESS_KICK_TRIANGLES and not bool(tess.get("split_kick", False)):
+                        ok_t = False
+                        _err(
+                            diags,
+                            "TESS_KICK_TRIANGLE_BUDGET_EXCEEDED",
+                            f"tess_triangles={tris} exceeds kick budget {VOLCANIC_TESS_KICK_TRIANGLES} without split_kick=True",
+                            field="tess.tess_triangles",
+                        )
+
+                if has_gs and "gs_vtx_limit" in tess:
+                    gs_stride = _as_int(tess.get("gs_stride_bytes", 16), min_val=1) or 16
+                    gs_vpp = _as_int(tess.get("gs_verts_per_prim", 1), min_val=1) or 1
+                    hard_gs_cap = max(gs_vpp, min(VOLCANIC_TESS_MAX_VERTS_CAP, VOLCANIC_TESS_ARENA_BYTES // max(gs_stride, 16)))
+                    gs_lim = _as_int(tess["gs_vtx_limit"], min_val=0)
+                    if gs_lim is None or gs_lim < gs_vpp or gs_lim > hard_gs_cap or (gs_lim % gs_vpp) != 0:
+                        ok_t = False
+                        _err(
+                            diags,
+                            "TESS_GS_LIMIT_INVALID",
+                            f"gs_vtx_limit={tess['gs_vtx_limit']!r} invalid (must be in [{gs_vpp}, {hard_gs_cap}] and multiple of {gs_vpp})",
+                            field="tess.gs_vtx_limit",
+                        )
+        checks["tess_ok"] = ok_t
+
+    if "occlusion" in payload:
+        ok_o = True
+        occ = payload["occlusion"]
+        if not isinstance(occ, dict):
+            ok_o = False
+            _err(diags, "ISP_VIS_INVALID_SECTION", "occlusion must be a dict", field="occlusion")
+        else:
+            vis_test = bool(occ.get("vis_test", False))
+            vis_reg = _as_int(occ.get("vis_reg"), min_val=0) if "vis_reg" in occ else None
+            vis_base = _as_int(occ.get("vis_test_base"), min_val=0) if "vis_test_base" in occ else None
+            rasterizer_discard = bool(occ.get("rasterizer_discard", False))
+
+            if "ppp_words" in occ and occ["ppp_words"] is not None:
+                ppp_w, ppp_err, ppp_msg = _safe_u32_list(occ["ppp_words"])
+                if ppp_err is not None or ppp_w is None:
+                    ok_o = False
+                    _err(diags, "ISP_VIS_INVALID_PPP", f"occlusion.ppp_words invalid: {ppp_msg}", field="occlusion.ppp_words")
+                else:
+                    ispctl, _ = _decode_ppp_ispa_ispctl(ppp_w)
+                    if ispctl is None:
+                        ok_o = False
+                        _err(diags, "ISP_VIS_INVALID_PPP", "occlusion.ppp_words missing valid TA_STATE_ISPCTL", field="occlusion.ppp_words")
+                    else:
+                        raw_vt = bool((ispctl >> VOLCANIC_TA_ISPCTL_VISTEST_BIT) & 1)
+                        raw_vr = (ispctl >> VOLCANIC_TA_ISPCTL_VISREG_SHIFT) & VOLCANIC_TA_ISPCTL_VISREG_MASK
+                        if "vis_test" in occ and raw_vt != vis_test:
+                            ok_o = False
+                            _err(diags, "ISP_VIS_PPP_MISMATCH", f"TA_STATE_ISPCTL.vistest={int(raw_vt)} != declared {vis_test}", field="TA_STATE_ISPCTL.vistest")
+                        if vis_reg is not None and raw_vr != vis_reg:
+                            ok_o = False
+                            _err(diags, "ISP_VIS_PPP_MISMATCH", f"TA_STATE_ISPCTL.visreg={raw_vr} != declared {vis_reg}", field="TA_STATE_ISPCTL.visreg")
+                        vis_test = raw_vt
+                        vis_reg = raw_vr
+
+            if vis_test and rasterizer_discard:
+                ok_o = False
+                _err(
+                    diags,
+                    "ISP_VIS_WITH_RASTERIZER_DISCARD",
+                    "TA_STATE_ISPCTL.vistest must be 0 when rasterizer_discard=True",
+                    field="TA_STATE_ISPCTL.vistest",
+                )
+            if vis_test:
+                if vis_base is None or vis_base == 0:
+                    ok_o = False
+                    _err(diags, "ISP_VIS_BASE_ZERO", "vis_test=True requires non-zero vis_test_base", field="occlusion.vis_test_base")
+                elif (vis_base & 0x3) != 0:
+                    ok_o = False
+                    _err(diags, "ISP_VIS_BASE_UNALIGNED", f"vis_test_base=0x{vis_base:x} is not 4B-aligned", field="occlusion.vis_test_base")
+                if "query_index" in occ:
+                    q_idx = _as_int(occ["query_index"], min_val=0)
+                    if q_idx is not None:
+                        exp_vr = q_idx & VOLCANIC_VISREG_MASK
+                        if vis_reg is None or vis_reg != exp_vr:
+                            ok_o = False
+                            _err(
+                                diags,
+                                "ISP_VIS_REG_MISMATCH",
+                                f"vis_reg={vis_reg!r} != query_index & 0x{VOLCANIC_VISREG_MASK:x} ({exp_vr})",
+                                field="TA_STATE_ISPCTL.visreg",
+                            )
+                elif vis_reg is not None and vis_reg > VOLCANIC_VISREG_MASK:
+                    ok_o = False
+                    _err(
+                        diags,
+                        "ISP_VIS_REG_OOB",
+                        f"vis_reg={vis_reg} exceeds Volcanic VISREG mask 0x{VOLCANIC_VISREG_MASK:x}",
+                        field="TA_STATE_ISPCTL.visreg",
+                    )
+            elif vis_reg is not None and vis_reg != 0:
+                ok_o = False
+                _err(
+                    diags,
+                    "ISP_VIS_REG_NONZERO_WHEN_OFF",
+                    f"TA_STATE_ISPCTL.visreg must be 0 when vistest=0, got {vis_reg}",
+                    field="TA_STATE_ISPCTL.visreg",
+                )
+
+            queries = occ.get("queries")
+            if queries is not None:
+                if not isinstance(queries, (list, tuple)):
+                    ok_o = False
+                    _err(diags, "ISP_VIS_INVALID_SECTION", "occlusion.queries must be a list/tuple", field="occlusion.queries")
+                else:
+                    windows = set()
+                    for qi in queries:
+                        q_int = _as_int(qi, min_val=0)
+                        if q_int is None:
+                            ok_o = False
+                            _err(diags, "ISP_VIS_INVALID_SECTION", f"Invalid query index {qi!r}", field="occlusion.queries")
+                        else:
+                            windows.add(q_int & ~VOLCANIC_VISREG_MASK)
+                    if len(windows) > 1 and not bool(occ.get("split_render", False)):
+                        ok_o = False
+                        _err(
+                            diags,
+                            "ISP_VIS_BASE_ALIAS_IN_SUBCMD",
+                            f"Queries span multiple vis_test_base windows ({sorted(windows)}) in one sub-cmd without split_render=True",
+                            field="occlusion.queries",
+                        )
+
+            if (
+                bool(occ.get("has_deferred_draws", False))
+                and ((vis_base is not None and vis_base != 0) or vis_test)
+                and occ.get("ppp_reemit_after_deferred_draw") is False
+            ):
+                ok_o = False
+                _err(
+                    diags,
+                    "ISP_VIS_STALE_PPP_CACHE",
+                    "Sub-cmd with vis_test_base and deferred draws must invalidate last_ppp_valid (ppp_reemit_after_deferred_draw=True)",
+                    field="occlusion.ppp_reemit_after_deferred_draw",
+                )
+        checks["occlusion_ok"] = ok_o
+
+
+# ---------------------------------------------------------------------------
 # Unified Validation Entrypoint
 # ---------------------------------------------------------------------------
 
@@ -2992,6 +3712,14 @@ def validate_bundle(
             validate_pds_texstate(payload, diags, checks, strict_shipping_pds=strict_shipping_pds)
         if "mmuv4" in payload:
             validate_mmuv4(payload["mmuv4"], diags, checks)
+        if "depth_only_no_fs" in payload:
+            validate_depth_only_no_fs(payload["depth_only_no_fs"], diags, checks)
+        if "mrt_tilebuf_bgnd" in payload:
+            validate_mrt_tilebuf_bgnd(payload["mrt_tilebuf_bgnd"], diags, checks)
+        if "sh_const_pool" in payload:
+            validate_sh_const_pool_budget(payload["sh_const_pool"], diags, checks)
+        if any(k in payload for k in ("tess", "occlusion")):
+            validate_tess_and_occlusion(payload, diags, checks)
 
         if not checks:
             _err(diags, "FREECS_EMPTY_PAYLOAD", "No recognized Volcanic command-stream sections in input")
