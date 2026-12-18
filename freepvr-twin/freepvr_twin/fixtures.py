@@ -114,6 +114,7 @@ def run_mesa_iadd_sg() -> Dict[str, Any]:
         state=st,
         ssbo_va=DEFAULT_SSBO_VA,
         expected_u32=expected,
+        enforce_slot_regs=False,
     )
 
 
@@ -136,6 +137,7 @@ def run_mesa_fma32() -> Dict[str, Any]:
         state=st,
         ssbo_va=DEFAULT_SSBO_VA,
         expected_f32=expected,
+        enforce_slot_regs=False,
     )
 
 
@@ -199,12 +201,12 @@ def build_clean_bitwise_loop_barrier_kernel() -> List[int]:
 
 def build_clean_subgroup_ballot_add_shuffle_kernel() -> List[int]:
     """
-    128-wide Volcanic subgroup kernel using ONLY native hardware primitives (`sr14` + `SLOT` `sl0..sl15`):
-      - Broadcast lane 42's value (`1000 + 42`) to all 128 lanes via `sl1`
-      - SubgroupAdd reduction across all 128 lanes (`sum_{k=0..127} k = 8128`) via loop + `sl2`
-      - SubgroupShuffle reversing lane order (`lane -> 127 - lane`) via loop + `sl3`
-      - 128-bit Ballot word 0 (lanes 0..31 where `(sr14 & 1) == 0` -> `0x55555555`) via `sl4`
-      Stores per-lane results to SSBO: `[lane*4 + 0..3]` (4 u32s per lane or 4 separate buffers).
+    128-wide Volcanic subgroup kernel using ONLY native hardware primitives (`sr14` + physical `sl0..sl3`):
+      - Broadcast lane 42's value (`1000 + 42`) to all 128 lanes via `sl0`
+      - SubgroupAdd reduction across all 128 lanes (`sum_{k=0..127} k = 8128`) via loop + `sl1`/`sl2`
+      - SubgroupShuffle reversing lane order (`lane -> 127 - lane`) via loop + `sl2`
+      - 128-bit Ballot word 0 (lanes 0..31 where `(sr14 & 1) == 0` -> `0x55555555`) via `sl1`/`sl2`
+      Stores per-lane results to SSBO: `[lane*4 + 0..3]` (4 u32s per lane).
     """
     r = lambda i: Reg(Bank.TEMP, i)
     sr = lambda i: Reg(Bank.SR, i)
@@ -215,37 +217,39 @@ def build_clean_subgroup_ballot_add_shuffle_kernel() -> List[int]:
     words: List[int] = []
     # r0 = sr14 (0..127)
     words += encode_int(IntOp.IMOV, r(0), sr(14))
-    # --- 1. Broadcast lane 42: r1 = 1000 + sr14; if (sr14 == 42) sl1 = r1 ---
-    words += encode_ctrl(CtrlOp.LIMM, dst=5, imm=1000, bcc=4)
-    words += encode_int(IntOp.IADD, r(1), r(0), sl(5))
-    words += encode_ctrl(CtrlOp.LIMM, dst=6, imm=42, bcc=4)
-    words += encode_int(IntOp.EQ_OR_MAX, REG_NONE, r(0), sl(6), dst1=REG_P0, alu_mode=IntAluMode.CMP)
-    words += encode_int(IntOp.IMOV, sl(1), r(1), cc=CC.P0)
+    # --- 1. Broadcast lane 42: r1 = 1000 + sr14; if (sr14 == 42) sl0 = r1 -> r10 ---
+    words += encode_ctrl(CtrlOp.LIMM, dst=0, imm=1000, bcc=4)
+    words += encode_int(IntOp.IADD, r(1), r(0), sl(0))
+    words += encode_ctrl(CtrlOp.LIMM, dst=0, imm=42, bcc=4)
+    words += encode_int(IntOp.EQ_OR_MAX, REG_NONE, r(0), sl(0), dst1=REG_P0, alu_mode=IntAluMode.CMP)
+    words += encode_int(IntOp.IMOV, sl(0), r(1), cc=CC.P0)
+    words += encode_int(IntOp.IMOV, r(10), sl(0))
 
     # --- 2. SubgroupAdd(sr14) + SubgroupShuffle(127 - sr14) over k = 0..127 ---
-    # r2 = target_lane = 127 - sr14 (via LIMM sl7=127, IADD with src1_neg)
-    words += encode_ctrl(CtrlOp.LIMM, dst=7, imm=127, bcc=4)
-    words += encode_int(IntOp.IADD, r(2), sl(7), r(0), src1_neg=True)
-    # sl2 = sum = 0; sl8 = k = 0; sl9 = 128 (counter for BRLT)
-    words += encode_ctrl(CtrlOp.LIMM, dst=2, imm=0, bcc=4)
-    words += encode_ctrl(CtrlOp.LIMM, dst=8, imm=0, bcc=4)
-    words += encode_ctrl(CtrlOp.LIMM, dst=9, imm=128, bcc=4)
+    # r2 = target_lane = 127 - sr14 (via LIMM sl0=127, IADD with src1_neg)
+    words += encode_ctrl(CtrlOp.LIMM, dst=0, imm=127, bcc=4)
+    words += encode_int(IntOp.IADD, r(2), sl(0), r(0), src1_neg=True)
+    # sl0 = k = 0; sl1 = sum = 0; sl3 = 128 (counter for BRLT); sl2 = scratch broadcast
+    words += encode_ctrl(CtrlOp.LIMM, dst=0, imm=0, bcc=4)
+    words += encode_ctrl(CtrlOp.LIMM, dst=1, imm=0, bcc=4)
+    words += encode_ctrl(CtrlOp.LIMM, dst=3, imm=128, bcc=4)
     loop_pc = len(words)
-    # p0 = (sr14 == sl8); if p0: sl3 = r0 (broadcast lane k's value)
-    words += encode_int(IntOp.EQ_OR_MAX, REG_NONE, r(0), sl(8), dst1=REG_P0, alu_mode=IntAluMode.CMP)
-    words += encode_int(IntOp.IMOV, sl(3), r(0), cc=CC.P0)
-    # sl2 = sl2 + sl3 (uniform accumulate — execute on lane 0 only via p0 = (sr14 == 0))
+    # p0 = (sr14 == sl0); if p0: sl2 = r0 (broadcast lane k's value)
+    words += encode_int(IntOp.EQ_OR_MAX, REG_NONE, r(0), sl(0), dst1=REG_P0, alu_mode=IntAluMode.CMP)
+    words += encode_int(IntOp.IMOV, sl(2), r(0), cc=CC.P0)
+    # sl1 = sl1 + sl2 (uniform accumulate — execute on lane 0 only via p0 = (sr14 == 0))
     words += encode_int(IntOp.EQ_OR_MAX, REG_NONE, r(0), sc(0), dst1=REG_P0, alu_mode=IntAluMode.CMP)
-    words += encode_int(IntOp.IADD, sl(2), sl(2), sl(3), cc=CC.P0)
-    # Shuffle capture: if (r2 == sl8) r3 = sl3
-    words += encode_int(IntOp.EQ_OR_MAX, REG_NONE, r(2), sl(8), dst1=REG_P0, alu_mode=IntAluMode.CMP)
-    words += encode_int(IntOp.IMOV, r(3), sl(3), cc=CC.P0)
-    # sl8 = sl8 + 1 (on lane 0)
+    words += encode_int(IntOp.IADD, sl(1), sl(1), sl(2), cc=CC.P0)
+    # Shuffle capture: if (r2 == sl0) r12 = sl2
+    words += encode_int(IntOp.EQ_OR_MAX, REG_NONE, r(2), sl(0), dst1=REG_P0, alu_mode=IntAluMode.CMP)
+    words += encode_int(IntOp.IMOV, r(12), sl(2), cc=CC.P0)
+    # sl0 = sl0 + 1 (on lane 0)
     words += encode_int(IntOp.EQ_OR_MAX, REG_NONE, r(0), sc(0), dst1=REG_P0, alu_mode=IntAluMode.CMP)
-    words += encode_int(IntOp.IADD, sl(8), sl(8), sc(33), cc=CC.P0)
-    # BRLT sl9 -> loop_pc
+    words += encode_int(IntOp.IADD, sl(0), sl(0), sc(33), cc=CC.P0)
+    # BRLT sl3 -> loop_pc
     br_pc = len(words)
-    words += encode_ctrl(CtrlOp.BRLT, dst=9, imm=(loop_pc - br_pc) & 0x3FFFFFFF, bcc=1, min_words=2)
+    words += encode_ctrl(CtrlOp.BRLT, dst=3, imm=(loop_pc - br_pc) & 0x3FFFFFFF, bcc=1, min_words=2)
+    words += encode_int(IntOp.IMOV, r(11), sl(1))
 
     # --- 3. 32-lane Ballot word 0 for even lanes `(sr14 & 1) == 0` ---
     # r4 = sr14 & 1; p0 = (r4 == 0); r5 = p0 ? (1 << sr14) : 0 (for lanes 0..31)
@@ -254,23 +258,20 @@ def build_clean_subgroup_ballot_add_shuffle_kernel() -> List[int]:
     # r6 = 1 << sr14 (src0=sc33(1), lut=0xaaaaaaaa, src2=r0, sh_c=1 LSL)
     words += encode_bit06(r(6), sc(33), REG_SC0, lut=0xAAAAAAAA, src2=r(0), sh_c=1)
     words += encode_bit06(r(5), r(6), sc(0), lut=0xAAAACCCC)
-    words += encode_ctrl(CtrlOp.LIMM, dst=4, imm=0, bcc=4)
-    words += encode_ctrl(CtrlOp.LIMM, dst=8, imm=0, bcc=4)
-    words += encode_ctrl(CtrlOp.LIMM, dst=9, imm=32, bcc=4)
+    words += encode_ctrl(CtrlOp.LIMM, dst=0, imm=0, bcc=4)
+    words += encode_ctrl(CtrlOp.LIMM, dst=1, imm=0, bcc=4)
+    words += encode_ctrl(CtrlOp.LIMM, dst=3, imm=32, bcc=4)
     bloop_pc = len(words)
-    words += encode_int(IntOp.EQ_OR_MAX, REG_NONE, r(0), sl(8), dst1=REG_P0, alu_mode=IntAluMode.CMP)
-    words += encode_int(IntOp.IMOV, sl(10), r(5), cc=CC.P0)
+    words += encode_int(IntOp.EQ_OR_MAX, REG_NONE, r(0), sl(0), dst1=REG_P0, alu_mode=IntAluMode.CMP)
+    words += encode_int(IntOp.IMOV, sl(2), r(5), cc=CC.P0)
     words += encode_int(IntOp.EQ_OR_MAX, REG_NONE, r(0), sc(0), dst1=REG_P0, alu_mode=IntAluMode.CMP)
-    words += encode_bit06(sl(4), sl(4), sl(10), lut=0x000E000E, cc=CC.P0)
-    words += encode_int(IntOp.IADD, sl(8), sl(8), sc(33), cc=CC.P0)
+    words += encode_bit06(sl(1), sl(1), sl(2), lut=0x000E000E, cc=CC.P0)
+    words += encode_int(IntOp.IADD, sl(0), sl(0), sc(33), cc=CC.P0)
     bbr_pc = len(words)
-    words += encode_ctrl(CtrlOp.BRLT, dst=9, imm=(bloop_pc - bbr_pc) & 0x3FFFFFFF, bcc=1, min_words=2)
+    words += encode_ctrl(CtrlOp.BRLT, dst=3, imm=(bloop_pc - bbr_pc) & 0x3FFFFFFF, bcc=1, min_words=2)
+    words += encode_int(IntOp.IMOV, r(13), sl(1))
 
-    # Store 4 results per lane: [r10=sl1(bcast), r11=sl2(sum), r12=r3(shuf), r13=sl4(ballot0)] via 16B burst ST
-    words += encode_int(IntOp.IMOV, r(10), sl(1))
-    words += encode_int(IntOp.IMOV, r(11), sl(2))
-    words += encode_int(IntOp.IMOV, r(12), r(3))
-    words += encode_int(IntOp.IMOV, r(13), sl(4))
+    # Store 4 results per lane: [r10=bcast, r11=sum, r12=shuf, r13=ballot0] via 16B burst ST
     # byte_off = sr14 * 16 (sc39 = 16)
     words += encode_int(IntOp.IMUL, r(14), r(0), sc(39))
     words += encode_dma(DmaOp.ST, addr_base=sh(0), addr_off=r(14), data=r(10), burst_bytes=16, fence_set=1)
@@ -362,8 +363,8 @@ def build_valid_freecs_bundle() -> Dict[str, Any]:
     pbe_va = 0x8000100005  # deliberately unaligned byte VA to prove shift=0!
     pbe_sw = [
         pbe_va & 0xFFFFFFFF,
-        (2 << 23) | (1 << 22) | ((pbe_va >> 32) & 0x1FFF) | (((pbe_va >> 47) & 1) << 13),
-        (1 << 2) | 0,
+        (0 << 23) | (1 << 22) | ((pbe_va >> 32) & 0x1FFF) | (((pbe_va >> 47) & 1) << 13),
+        (0 << 2) | 0,
     ]
     pbe_rw = [
         (2048 << 39) | (12 << 29) | (11 << 24) | (1 << 22) | (1 << 8) | (1 << 5),
@@ -503,7 +504,7 @@ def build_fs_smp_shader(
         int_coords=wrt,
         cc=CC.ALWAYS,
         sf=1,
-        fence_set=1,
+        fence_set=0,
         fence_wait=0,
     )
     if use_tap:

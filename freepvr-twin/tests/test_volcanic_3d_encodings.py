@@ -358,11 +358,28 @@ class TestVolcanic3DCSBAndFBCDC(unittest.TestCase):
         self.assertFalse(v_short["pass"])
         self.assertIn("PBE_LINESTRIDE_TOO_SMALL", {d["code"] for d in v_short["diagnostics"]})
 
-        # 3. MRT 2-RT validation (unique mrt_index + non-overlapping source_pos)
+        # 3. MRT 2-RT & 4-RT (>4dw) validation (SW1[25:23]=source_pos, SW2[5:2]=mrt_index)
         rt0 = {"state_words": [0x10000000, (0 << 23) | (1 << 22) | 0x8, (0 << 2) | 2], "reg_words": lin_rw, "expected_mrt_index": 0, "expected_source_pos": 0}
-        rt1 = {"state_words": [0x20000000, (1 << 23) | (1 << 22) | 0x8, (2 << 2) | 2], "reg_words": lin_rw, "expected_mrt_index": 1, "expected_source_pos": 2}
+        rt1 = {"state_words": [0x20000000, (2 << 23) | (1 << 22) | 0x8, (1 << 2) | 2], "reg_words": lin_rw, "expected_mrt_index": 1, "expected_source_pos": 2}
         v_mrt = validate_bundle({"pbe": {"targets": [rt0, rt1]}}, workload="pbe-mrt-ok", required_sections=("pbe",))
         self.assertTrue(v_mrt["pass"], v_mrt)
+
+        # 4-RT >4dw MRTs require non-wrapping source_pos={0,2,4,6}, 8DW pixel_output_ctrl, and ISP_XTP_PIPE_ENABLE=2
+        rt2 = {"state_words": [0x30000000, (4 << 23) | (1 << 22) | 0x8, (2 << 2) | 2], "reg_words": lin_rw, "expected_mrt_index": 2, "expected_source_pos": 4}
+        rt3 = {"state_words": [0x40000000, (6 << 23) | (1 << 22) | 0x8, (3 << 2) | 2], "reg_words": lin_rw, "expected_mrt_index": 3, "expected_source_pos": 6}
+        isp_8dw = copy.deepcopy(self.base["isp"])
+        isp_8dw["isp_xtp_pipe_enable"] = 2
+        isp_8dw["pout_dwords"] = 8
+        isp_8dw["isp_ctl"] = 1 << 16
+        v_mrt4 = validate_bundle(
+            {
+                "pbe": {"targets": [rt0, rt1, rt2, rt3], "pixel_output_ctrl": {"width": 2, "partition_mask": 0xF}},
+                "isp": isp_8dw,
+            },
+            workload="pbe-mrt4-8dw-ok",
+            required_sections=("pbe", "isp"),
+        )
+        self.assertTrue(v_mrt4["pass"], v_mrt4)
 
         rt1_dup = copy.deepcopy(rt1)
         rt1_dup["state_words"][1] = rt0["state_words"][1]

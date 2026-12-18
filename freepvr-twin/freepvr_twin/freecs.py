@@ -23,6 +23,7 @@ import struct
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .freeusc_isa import validate_usc_3d_stream
 from .reward import Diagnostic, make_verdict
 
 # ---------------------------------------------------------------------------
@@ -1684,8 +1685,8 @@ def _validate_pbe_target(
             sw0, sw1, sw2 = sw
             emptytile = bool((sw1 >> 14) & 1)
             sw1_gamma = bool((sw1 >> 29) & 1)
-            mrt_index = (sw1 >> 23) & 0x7
-            source_pos = (sw2 >> 2) & 0xF
+            source_pos = (sw1 >> 23) & 0x7
+            mrt_index = (sw2 >> 2) & 0xF
             source_format = sw2 & 0x3
             mrt_pos = (mrt_index, source_pos)
             va = sw0 | ((sw1 & 0x1FFF) << 32) | (((sw1 >> 13) & 1) << 47)
@@ -1713,18 +1714,18 @@ def _validate_pbe_target(
                     _err(
                         diags,
                         "PBE_MRT_INDEX_MISMATCH",
-                        f"PBESTATE_STATE_WORD1.mrt_index={mrt_index} != expected {pbe['expected_mrt_index']!r}",
-                        field="PBESTATE_STATE_WORD1.mrt_index",
+                        f"PBESTATE_STATE_WORD2.mrt_index={mrt_index} != expected {pbe['expected_mrt_index']!r}",
+                        field="PBESTATE_STATE_WORD2.mrt_index",
                     )
             if "expected_source_pos" in pbe and pbe["expected_source_pos"] is not None:
-                exp_pos = _as_int(pbe["expected_source_pos"], min_val=0, max_val=15)
+                exp_pos = _as_int(pbe["expected_source_pos"], min_val=0, max_val=7)
                 if exp_pos is None or source_pos != exp_pos:
                     ok = False
                     _err(
                         diags,
                         "PBE_SOURCE_POS_MISMATCH",
-                        f"PBESTATE_STATE_WORD2.source_pos={source_pos} != expected {pbe['expected_source_pos']!r}",
-                        field="PBESTATE_STATE_WORD2.source_pos",
+                        f"PBESTATE_STATE_WORD1.source_pos={source_pos} != expected {pbe['expected_source_pos']!r}",
+                        field="PBESTATE_STATE_WORD1.source_pos",
                     )
             if "expected_va" in pbe and pbe["expected_va"] is not None:
                 exp_va = _as_int(pbe["expected_va"], min_val=0)
@@ -1839,6 +1840,7 @@ def validate_pbe_isp_zls(spec: Dict[str, Any], diags: List[Diagnostic], checks: 
         checks["pbe_isp_zls_ok"] = False
         return
 
+    max_mrt_source_pos = 0
     if "pbe" in spec:
         pbe = spec["pbe"]
         if not isinstance(pbe, dict) or not pbe:
@@ -1863,19 +1865,48 @@ def validate_pbe_isp_zls(spec: Dict[str, Any], diags: List[Diagnostic], checks: 
                             ok = False
                         if mrt_pos is not None:
                             mrt_idx, src_pos = mrt_pos
+                            max_mrt_source_pos = max(max_mrt_source_pos, src_pos)
                             if mrt_idx in seen_mrt:
                                 ok = False
-                                _err(diags, "PBE_DUPLICATE_MRT_INDEX", f"Duplicate MRT index {mrt_idx} in pbe.targets", field="PBESTATE_STATE_WORD1.mrt_index")
+                                _err(diags, "PBE_DUPLICATE_MRT_INDEX", f"Duplicate MRT index {mrt_idx} in pbe.targets", field="PBESTATE_STATE_WORD2.mrt_index")
                             seen_mrt.add(mrt_idx)
                             if src_pos in seen_pos:
                                 ok = False
-                                _err(diags, "PBE_DUPLICATE_SOURCE_POS", f"Overlapping POUT source_pos {src_pos} in pbe.targets", field="PBESTATE_STATE_WORD2.source_pos")
+                                _err(diags, "PBE_DUPLICATE_SOURCE_POS", f"Overlapping POUT source_pos {src_pos} in pbe.targets", field="PBESTATE_STATE_WORD1.source_pos")
                             seen_pos.add(src_pos)
                     checks["pbe_rt_count"] = len(targets)
+                    checks["pbe_max_source_pos"] = max_mrt_source_pos
             else:
-                t_ok, _ = _validate_pbe_target(pbe, diags, checks, prefix="pbe")
+                t_ok, mrt_pos = _validate_pbe_target(pbe, diags, checks, prefix="pbe")
                 if not t_ok:
                     ok = False
+                if mrt_pos is not None:
+                    max_mrt_source_pos = mrt_pos[1]
+
+            pout_ctrl = pbe.get("pixel_output_ctrl")
+            if pout_ctrl is not None:
+                if not isinstance(pout_ctrl, dict):
+                    ok = False
+                    _err(diags, "PBE_INVALID_SECTION", "pbe.pixel_output_ctrl must be a dict", field="pbe.pixel_output_ctrl")
+                else:
+                    width = _as_int(pout_ctrl.get("width"), min_val=0, max_val=3)
+                    pmask = _as_int(pout_ctrl.get("partition_mask"), min_val=0, max_val=0xFFFFFFFF)
+                    if max_mrt_source_pos >= 4 and (width is None or width < 2):
+                        ok = False
+                        _err(
+                            diags,
+                            "PBE_POUT_CTRL_WIDTH_MISMATCH",
+                            f"MRT source_pos={max_mrt_source_pos} (>4 dwords/px) requires CR_USC_PIXEL_OUTPUT_CTRL.width=2 (8DW), got {pout_ctrl.get('width')!r}",
+                            field="CR_USC_PIXEL_OUTPUT_CTRL.width",
+                        )
+                    if pmask == 0:
+                        ok = False
+                        _err(
+                            diags,
+                            "PBE_POUT_CTRL_EMPTY_PARTITION_MASK",
+                            "CR_USC_PIXEL_OUTPUT_CTRL.partition_mask=0 disables all USC output partitions",
+                            field="CR_USC_PIXEL_OUTPUT_CTRL.partition_mask",
+                        )
 
     if "isp" in spec:
         isp = spec["isp"]
@@ -1896,6 +1927,14 @@ def validate_pbe_isp_zls(spec: Dict[str, Any], diags: List[Diagnostic], checks: 
                         diags,
                         "ISP_XTP_PIPE_MODE_OOB",
                         f"CR_ISP_XTP_PIPE_ENABLE={isp['isp_xtp_pipe_enable']!r} invalid (valid 0..2)",
+                        field="CR_ISP_XTP_PIPE_ENABLE",
+                    )
+                elif max_mrt_source_pos >= 4 and pipe_mode != 2:
+                    ok = False
+                    _err(
+                        diags,
+                        "PBE_MRT_8DW_PIPE_MISMATCH",
+                        f"MRT source_pos={max_mrt_source_pos} (>4 dwords/px) requires CR_ISP_XTP_PIPE_ENABLE=2 (8DW mode), got {pipe_mode}",
                         field="CR_ISP_XTP_PIPE_ENABLE",
                     )
             if "isp_aa" in isp and isp["isp_aa"] is not None:
@@ -1995,6 +2034,159 @@ def validate_pbe_isp_zls(spec: Dict[str, Any], diags: List[Diagnostic], checks: 
                         ok = False
                         _err(diags, "ZLS_LINEAR_ZERO_STRIDE", "Linear ZLS_WORD2 has stride_m1=0 for width > 1", field="CR_ZLS_WORD2")
 
+            if "isp_zlsctl" in zls and zls["isp_zlsctl"] is not None and "isp_bgobjdepth" in zls and zls["isp_bgobjdepth"] is not None:
+                zlsctl = _as_int(zls["isp_zlsctl"], min_val=0, max_val=0xFFFFFFFFFFFFFFFF)
+                bgobjdepth = _as_int(zls["isp_bgobjdepth"], min_val=0, max_val=0xFFFFFFFF)
+                if zlsctl is None or bgobjdepth is None:
+                    ok = False
+                    _err(diags, "ZLS_BGOBJDEPTH_INVALID", "isp_zlsctl or isp_bgobjdepth invalid integer", field="zls_v2")
+                else:
+                    zformat = (zlsctl >> 17) & 0x3
+                    depth_clear = zls.get("depth_clear_f32")
+                    checks["zls_effective_zformat"] = 0 if zlsctl == 0 else zformat
+                    if zlsctl == 0 or zformat == 0:
+                        # ZLS elided or F32Z: isp_bgobjdepth must use IEEE-754 F32 bits, never 0x00ffffff D24S8.
+                        if bgobjdepth == 0x00FFFFFF and (depth_clear is None or abs(float(depth_clear) - 1.0) > 1e-6):
+                            ok = False
+                            _err(
+                                diags,
+                                "ZLS_BGOBJDEPTH_NOT_F32Z",
+                                "isp_bgobjdepth=0x00ffffff (D24S8) encoded when effective Z format is F32Z (CR_ISP_ZLSCTL=0 / zformat=0)",
+                                field="CR_ISP_BGOBJDEPTH",
+                            )
+                        elif bgobjdepth == 0x00FFFFFF and (depth_clear is None or float(depth_clear) == 1.0):
+                            # 1.0f in F32Z is 0x3f800000, whereas 0x00ffffff is D24S8 max!
+                            ok = False
+                            _err(
+                                diags,
+                                "ZLS_BGOBJDEPTH_NOT_F32Z",
+                                "isp_bgobjdepth=0x00ffffff (D24S8) used for depth clear when F32Z (0x3f800000 for 1.0f) is required",
+                                field="CR_ISP_BGOBJDEPTH",
+                            )
+                        elif depth_clear is not None:
+                            exp_f32z = struct.unpack("<I", struct.pack("<f", float(depth_clear)))[0]
+                            if bgobjdepth != exp_f32z:
+                                ok = False
+                                _err(
+                                    diags,
+                                    "ZLS_BGOBJDEPTH_NOT_F32Z",
+                                    f"isp_bgobjdepth=0x{bgobjdepth:08x} != F32Z(0x{exp_f32z:08x}) for clear={depth_clear!r}",
+                                    field="CR_ISP_BGOBJDEPTH",
+                                )
+                    elif zformat == 1:
+                        # D24S8: 24-bit UNORM depth
+                        if bgobjdepth > 0x00FFFFFF or bgobjdepth == 0x3F800000:
+                            ok = False
+                            _err(
+                                diags,
+                                "ZLS_BGOBJDEPTH_FORMAT_MISMATCH",
+                                f"isp_bgobjdepth=0x{bgobjdepth:08x} exceeds 24-bit D24S8 range when zformat=1",
+                                field="CR_ISP_BGOBJDEPTH",
+                            )
+                    elif zformat == 2:
+                        if bgobjdepth > 0xFFFF:
+                            ok = False
+                            _err(
+                                diags,
+                                "ZLS_BGOBJDEPTH_FORMAT_MISMATCH",
+                                f"isp_bgobjdepth=0x{bgobjdepth:08x} exceeds 16-bit U16 range when zformat=2",
+                                field="CR_ISP_BGOBJDEPTH",
+                            )
+
+    if "clear_attachments" in spec:
+        ca = spec["clear_attachments"]
+        if not isinstance(ca, dict) or not ca:
+            ok = False
+            _err(diags, "ISP_CLEAR_INVALID_SECTION", "clear_attachments must be a non-empty dict", field="clear_attachments")
+        else:
+            aspects_raw = ca.get("aspects")
+            if not isinstance(aspects_raw, (list, tuple, set)) or not aspects_raw:
+                ok = False
+                _err(diags, "ISP_CLEAR_INVALID_SECTION", "clear_attachments.aspects must be non-empty", field="clear_attachments.aspects")
+            else:
+                aspects = {str(a).lower() for a in aspects_raw}
+                ds_only = bool(aspects & {"depth", "stencil"}) and not bool(ca.get("has_color0_draw", False))
+                if ds_only:
+                    if not bool(ca.get("tag_write_disable", False)):
+                        ok = False
+                        _err(
+                            diags,
+                            "ISP_CLEAR_DS_TAG_WRITE_ENABLED",
+                            "Depth/stencil-only CmdClearAttachments without color0 draw must set TA_STATE_ISPA.tagwritedisable=1",
+                            field="TA_STATE_ISPA.tagwritedisable",
+                        )
+                    passtype = _as_int(ca.get("passtype"), min_val=0)
+                    if passtype != 1:
+                        ok = False
+                        _err(
+                            diags,
+                            "ISP_CLEAR_DS_NOT_TRANSLUCENT",
+                            f"Depth/stencil-only CmdClearAttachments without color0 draw must use passtype=1 (TRANSLUCENT), got {ca.get('passtype')!r}",
+                            field="TA_STATE_ISPA.passtype",
+                        )
+                if "depth" in aspects:
+                    if bool(ca.get("dwrite_disable", True)):
+                        ok = False
+                        _err(
+                            diags,
+                            "ISP_CLEAR_DEPTH_WRITE_DISABLED",
+                            "Depth CmdClearAttachments requires dwritedisable=0",
+                            field="TA_STATE_ISPA.dwritedisable",
+                        )
+                    if ca.get("any_draw_writes_depth") is False:
+                        ok = False
+                        _err(
+                            diags,
+                            "ISP_CLEAR_DEPTH_FLAG_UNSET",
+                            "Depth CmdClearAttachments must mark any_draw_writes_depth=True so ZLS store is not elided",
+                            field="clear_attachments.any_draw_writes_depth",
+                        )
+                if "stencil" in aspects:
+                    swmask = _as_int(ca.get("swmask"), min_val=0, max_val=0xFF)
+                    if (
+                        not bool(ca.get("stencil_test_enable", False))
+                        or str(ca.get("stencil_dppass_op", "")).upper() != "REPLACE"
+                        or swmask is None
+                        or swmask == 0
+                    ):
+                        ok = False
+                        _err(
+                            diags,
+                            "ISP_CLEAR_STENCIL_STATE_INVALID",
+                            "Stencil CmdClearAttachments requires stencil_test_enable=True, stencil_dppass_op='REPLACE', and non-zero swmask",
+                            field="TA_STATE_ISPB",
+                        )
+                    if ca.get("any_draw_writes_stencil") is False:
+                        ok = False
+                        _err(
+                            diags,
+                            "ISP_CLEAR_STENCIL_FLAG_UNSET",
+                            "Stencil CmdClearAttachments must mark any_draw_writes_stencil=True so ZLS stencil store is not elided",
+                            field="clear_attachments.any_draw_writes_stencil",
+                        )
+
+    for sec_name, code in (("eot_usc", "PBE_EOT_WOP_ORDER_INVALID"), ("bgnd_usc", "PBE_BGND_USC_INVALID")):
+        if sec_name in spec:
+            usc_sec = spec[sec_name]
+            if isinstance(usc_sec, dict):
+                words = usc_sec.get("words")
+                fbcdc_flag = bool(usc_sec.get("fbcdc_active", False))
+                req_end = bool(usc_sec.get("require_end", True))
+            else:
+                words = usc_sec
+                fbcdc_flag = False
+                req_end = True
+            u_words, u_err, u_msg = _safe_u32_list(words)
+            if u_err is not None or u_words is None:
+                ok = False
+                _err(diags, code, f"{sec_name} invalid u32 words: {u_msg}", field=sec_name)
+            else:
+                u_ok, u_errs = validate_usc_3d_stream(u_words, require_end=req_end, fbcdc_active=fbcdc_flag)
+                if not u_ok:
+                    ok = False
+                    for e in u_errs:
+                        _err(diags, code, f"{sec_name}: {e}", field=sec_name)
+
     checks["pbe_isp_zls_ok"] = ok
 
 
@@ -2002,9 +2194,16 @@ def validate_pbe_isp_zls(spec: Dict[str, Any], diags: List[Diagnostic], checks: 
 # 6. PDS & TEXSTATE Validator
 # ---------------------------------------------------------------------------
 
-def validate_pds_texstate(spec: Dict[str, Any], diags: List[Diagnostic], checks: Dict[str, Any]) -> None:
+def validate_pds_texstate(
+    spec: Dict[str, Any],
+    diags: List[Diagnostic],
+    checks: Dict[str, Any],
+    *,
+    strict_shipping_pds: bool = True,
+) -> None:
     """Validate Volcanic PDS DOUTU/DOUTD and TEXSTATE 32K / raw-byte-VA / smpcnt descriptors."""
     ok = True
+    checks["strict_shipping_pds"] = strict_shipping_pds
     if not isinstance(spec, dict):
         checks["pds_texstate_ok"] = False
         return
@@ -2113,6 +2312,50 @@ def validate_pds_texstate(spec: Dict[str, Any], diags: List[Diagnostic], checks:
                                 f"PDS DOUT inst[{idx}]=0x{inst:08x} opcode 0x{op:08x} not in DOUTD/DOUTW/DOUTU/DOUTC/DOUTI",
                                 offset=idx * 4,
                             )
+
+            if strict_shipping_pds:
+                if "coeff_doutu_src0" in pds and pds["coeff_doutu_src0"] is not None:
+                    c_src0 = _as_int(pds["coeff_doutu_src0"], min_val=0, max_val=0xFFFFFFFFFFFFFFFF)
+                    if c_src0 is None:
+                        ok = False
+                        _err(diags, "PDS_COEFF_DOUTU_MODE_INVALID", "pds.coeff_doutu_src0 invalid u64", field="pds.coeff_doutu_src0")
+                    else:
+                        c_exe = (c_src0 & 0x3FFFFFFF) << 2
+                        c_mode = (c_src0 >> 32) & 1
+                        if c_exe == 0 or c_mode != 0:
+                            ok = False
+                            _err(
+                                diags,
+                                "PDS_COEFF_DOUTU_MODE_INVALID",
+                                f"Shipping PDS coeff DOUTU requires non-zero exe_addr and mode=0 (got exe=0x{c_exe:x}, mode={c_mode})",
+                                field="pds.coeff_doutu_src0",
+                            )
+                if "main_usc_doutu_src0" in pds and pds["main_usc_doutu_src0"] is not None:
+                    m_src0 = _as_int(pds["main_usc_doutu_src0"], min_val=0, max_val=0xFFFFFFFFFFFFFFFF)
+                    if m_src0 is None:
+                        ok = False
+                        _err(diags, "PDS_MAIN_DOUTU_MODE_MISSING", "pds.main_usc_doutu_src0 invalid u64", field="pds.main_usc_doutu_src0")
+                    else:
+                        m_exe = (m_src0 & 0x3FFFFFFF) << 2
+                        m_mode = (m_src0 >> 32) & 1
+                        if m_exe == 0 or m_mode != 1:
+                            ok = False
+                            _err(
+                                diags,
+                                "PDS_MAIN_DOUTU_MODE_MISSING",
+                                f"Shipping PDS main USC DOUTU requires non-zero exe_addr and mode=1 barrier (got exe=0x{m_exe:x}, mode={m_mode})",
+                                field="pds.main_usc_doutu_src0",
+                            )
+                if "end_inst" in pds and pds["end_inst"] is not None:
+                    end_inst = _as_int(pds["end_inst"], min_val=0, max_val=0xFFFFFFFF)
+                    if end_inst is None or end_inst != 0xF8001002:
+                        ok = False
+                        _err(
+                            diags,
+                            "PDS_SHIPPING_END_OPCODE_INVALID",
+                            f"Shipping PDS requires HALT end instruction 0xf8001002, got {pds['end_inst']!r}",
+                            field="pds.end_inst",
+                        )
 
     if "texstate" in spec:
         ts = spec["texstate"]
@@ -2637,6 +2880,7 @@ def validate_bundle(
     workload: str = "volcanic-cs-bundle",
     target: str = "volcanic-dxt-48-1536",
     required_sections: Optional[Sequence[str]] = REQUIRED_BUNDLE_SECTIONS,
+    strict_shipping_pds: bool = True,
 ) -> Dict[str, Any]:
     """Validate any combination of FW-ABI, CDM, DCE, PPP, PBE/ISP/ZLS, PDS/TEXSTATE, MMUv4."""
     t0 = time.perf_counter()
@@ -2742,10 +2986,10 @@ def validate_bundle(
                 )
                 checks["ppp_ok"] = False
 
-        if any(k in payload for k in ("pbe", "isp", "zls_v2")):
+        if any(k in payload for k in ("pbe", "isp", "zls_v2", "clear_attachments", "eot_usc", "bgnd_usc")):
             validate_pbe_isp_zls(payload, diags, checks)
         if any(k in payload for k in ("pds", "texstate")):
-            validate_pds_texstate(payload, diags, checks)
+            validate_pds_texstate(payload, diags, checks, strict_shipping_pds=strict_shipping_pds)
         if "mmuv4" in payload:
             validate_mmuv4(payload["mmuv4"], diags, checks)
 

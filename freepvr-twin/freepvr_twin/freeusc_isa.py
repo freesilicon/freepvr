@@ -1699,13 +1699,17 @@ def encode_dma(
     burst_bytes: int = 4,
     atomop: AtomOp = AtomOp.ADD,
     cc: CC = CC.EXEC_MASK,
+    sf: int = 0,
     fence_wait: int = 0,
     fence_set: int = 1,
     cache_bypass: bool = False,
     cache_coherent: bool = False,
 ) -> List[int]:
+    if sf < 0 or sf > 5:
+        raise ValueError(f"invalid DMA sf={sf} (valid 0..5)")
     w = [0x0E, 0, 0, 0]
     w[0] |= (int(cc) & 0x3) << 6
+    w[0] |= (sf & 0x7) << 8
     w[0] |= (fence_set & 0x7) << 11
     w[0] |= (fence_wait & 0x3) << 14
     w[0] |= (int(op) & 0xF) << 16
@@ -1798,7 +1802,7 @@ def encode_smp(
     smp_off: Sequence[int] = (0, 0, 0),
     cc: CC = CC.ALWAYS,
     sf: int = 1,
-    fence_set: int = 1,
+    fence_set: int = 0,
     fence_wait: int = 0,
 ) -> List[int]:
     """Encode a Volcanic SMP texture sample instruction."""
@@ -1922,7 +1926,7 @@ def encode_psb_wr(
     write_mask: int = 2,
     cc: CC = CC.ALWAYS,
     sf: int = 1,
-    fence_set: int = 1,
+    fence_set: int = 0,
     fence_wait: int = 0,
 ) -> List[int]:
     """Encode a Volcanic PSB_WR (0x2a) pixel output / EMITPIX instruction."""
@@ -1985,22 +1989,129 @@ def encode_psb_rd(
     return _pack_elide("PSB_RD", w, 1)
 
 
+def check_usc_self_wait(inst: DecodedInst) -> Optional[Tuple[str, str]]:
+    """
+    Detect hardware-forbidden self-wait / desched-fence hazards on a decoded USC instruction.
+
+    Returns `(diag_code, human_message)` or `None` if valid.
+    """
+    fam = inst.family
+    f = inst.fields
+    pc = inst.pc
+    fw = int(f.get("fence_wait", 0))
+    fset = int(f.get("fence_set", 0))
+    if "sf" not in f:
+        return None
+    sf = int(f["sf"])
+
+    if fam == "DMA":
+        # Raw 3-bit SF: 0=NONE, 1=D0, 2=D1, 4=W0, 5=W1.
+        if sf == 1 and ((fw & 1) != 0 or (fset & 1) != 0):
+            return (
+                "USC_DESCHED_FENCE_SELF_WAIT",
+                f"@{pc} (DMA): D0 self-wait (fence_wait={fw}, fence_set={fset}) is forbidden",
+            )
+        if sf == 2 and (fw & 2) != 0:
+            return (
+                "USC_DESCHED_FENCE_SELF_WAIT",
+                f"@{pc} (DMA): D1 self-wait (fence_wait={fw}) is forbidden",
+            )
+        if sf == 4 and (fw & 1) != 0:
+            return (
+                "USC_WAIT_FENCE_SELF_WAIT",
+                f"@{pc} (DMA): W0 self-wait (fence_wait={fw}) is forbidden",
+            )
+        if sf == 5 and (fw & 2) != 0:
+            return (
+                "USC_WAIT_FENCE_SELF_WAIT",
+                f"@{pc} (DMA): W1 self-wait (fence_wait={fw}) is forbidden",
+            )
+        return None
+
+    if fam == "COND":
+        # Raw 3-bit SF: 4=NONE (elision default), 0=W0, 1=D0, 2=D1, 5=W1.
+        if sf == 1 and (fw & 1) != 0:
+            return (
+                "USC_DESCHED_FENCE_SELF_WAIT",
+                f"@{pc} (COND): D0 self-wait (fence_wait={fw}) is forbidden",
+            )
+        if sf == 2 and (fw & 2) != 0:
+            return (
+                "USC_DESCHED_FENCE_SELF_WAIT",
+                f"@{pc} (COND): D1 self-wait (fence_wait={fw}) is forbidden",
+            )
+        if sf == 0 and (fw & 1) != 0:
+            return (
+                "USC_WAIT_FENCE_SELF_WAIT",
+                f"@{pc} (COND): W0 self-wait (fence_wait={fw}) is forbidden",
+            )
+        if sf == 5 and (fw & 2) != 0:
+            return (
+                "USC_WAIT_FENCE_SELF_WAIT",
+                f"@{pc} (COND): W1 self-wait (fence_wait={fw}) is forbidden",
+            )
+        return None
+
+    # Standard 2-bit canonical SF families: 2=NONE, 1=D0, 0=W0, 3=W1.
+    if fam in ("SMP", "TAP"):
+        if sf == 1 and ((fw & 1) != 0 or (fset & 1) != 0):
+            return (
+                "USC_DESCHED_FENCE_SELF_WAIT",
+                f"@{pc} ({fam}): D0 with fence_wait={fw} or dfw/fence_set={fset} is a self-wait hang",
+            )
+    elif fam == "EMI":
+        if sf == 1 and (fw & 1) != 0 and int(f.get("op", -1)) != int(EmiOp.UVSW_WRITE_EMIT_ENDTASK):
+            return (
+                "USC_DESCHED_FENCE_SELF_WAIT",
+                f"@{pc} (EMI): D0 self-wait (fence_wait={fw}) is forbidden outside UVSW_WRITE_EMIT_ENDTASK",
+            )
+    elif fam == "PSB_WR":
+        # wr_mode=1 (direct POUTWRITE mov_d0_handoff) legally uses sf=1, fset=1, fw=1.
+        if sf == 1 and (fw & 1) != 0 and int(f.get("wr_mode", -1)) != PSB_WR_MODE_DIRECT:
+            return (
+                "USC_DESCHED_FENCE_SELF_WAIT",
+                f"@{pc} (PSB_WR): D0 self-wait (fence_wait={fw}) is forbidden for wr_mode={f.get('wr_mode')}",
+            )
+    else:
+        if sf == 1 and (fw & 1) != 0:
+            return (
+                "USC_DESCHED_FENCE_SELF_WAIT",
+                f"@{pc} ({fam}): D0 self-wait (fence_wait={fw}) is forbidden",
+            )
+
+    if sf == 0 and (fw & 1) != 0:
+        return (
+            "USC_WAIT_FENCE_SELF_WAIT",
+            f"@{pc} ({fam}): W0 self-wait (fence_wait={fw}) is forbidden",
+        )
+    if sf == 3 and (fw & 2) != 0:
+        return (
+            "USC_WAIT_FENCE_SELF_WAIT",
+            f"@{pc} ({fam}): W1 self-wait (fence_wait={fw}) is forbidden",
+        )
+    return None
+
+
 def validate_usc_3d_stream(
     words: Sequence[int],
     *,
     require_end: bool = True,
+    fbcdc_active: bool = False,
 ) -> Tuple[bool, List[str]]:
     """
     Validate silicon-verified Volcanic 3D USC sequencing and encoding constraints.
 
     Checks:
     - Stream frames and decodes cleanly (including CTRL.WOP, SMP, TAP, EMI, PSB_WR/RD).
+    - No hardware self-wait hazards (D0/D1/W0/W1) across USC instruction families.
     - PSB_WR constraints: even pout on 64-bit, wr_mode=1 forbids SLOT/SC sources.
-    - SMP constraints: dmn in 0..2, sbmode in {1=COEFFS, 3=NONE, 4=RAWDATA}.
+    - SMP constraints: dmn in 0..2, sbmode in {1=COEFFS, 3=NONE, 4=RAWDATA}, dfw=0 with D0.
     - TAP constraints: dim_flags in {2=2D, 3=2DA/3D, 6=1D, 7=1DA}.
     - Fragment pixel-output/ISP-feedback must be preceded by CTRL.OLCHK.
-    - D0 fence (sf=1, fence_set=1) must drain before another PSB_WR sets D0 again.
-    - EOT shader EMITPIX (wr_mode=2/3) must be preceded by CTRL.WOP and end with wr_mode=3 (end_flag=True).
+    - Pending D0 (SMP/TAP/DMA/PSB_WR/PSB_RD/EMI) must drain before ISA_COND or re-arming PSB_WR D0.
+    - Every EOT shader EMITPIX (wr_mode=2/3) must be preceded by its own CTRL.WOP and end with wr_mode=3.
+    - Intermediate MRT EMITPIX (wr_mode=2) requires emit_tile_done=1 when FBCDC is active.
+    - Tile-buffer DMA.ST in 3D streams must be ordered with DMA.IDF and CTRL.NOP (fence_set=1) before writeout.
     - Vertex shader UVSW must execute under CC.EXEC_MASK for WRITE_EMIT_ENDTASK and never write after ENDTASK.
     """
     insts, decode_errs = decode_stream(words)
@@ -2014,11 +2125,17 @@ def validate_usc_3d_stream(
     uvsw_ended = False
     d0_pending = False
     pending_emitpix_rt = False
+    dma_st_needs_idf = False
+    dma_st_needs_d0_drain = False
 
     for inst in insts:
         fam = inst.family
         f = inst.fields
         pc = inst.pc
+
+        self_wait = check_usc_self_wait(inst)
+        if self_wait is not None:
+            errors.append(self_wait[1])
 
         if fam == "CTRL":
             op = int(f["op"])
@@ -2027,9 +2144,24 @@ def validate_usc_3d_stream(
             elif op == CtrlOp.WOP:
                 saw_wop = True
             elif op == CtrlOp.END:
+                if dma_st_needs_idf:
+                    errors.append(f"@{pc} (CTRL.END): DMA.ST missing trailing DMA.IDF before END")
+                    dma_st_needs_idf = False
+                if dma_st_needs_d0_drain and saw_olchk:
+                    errors.append(f"@{pc} (CTRL.END): DMA.ST/IDF missing CTRL.NOP (fence_set=1) before END")
+                    dma_st_needs_d0_drain = False
                 saw_end = True
             # Fence drain: CTRL.NOP / END / CTRL with fence_set or fence_wait clears pending D0 handoff
-            if int(f.get("fence_wait", 0)) & 1 or (op == CtrlOp.NOP and (int(f.get("fence_set", 0)) & 1)):
+            if (int(f.get("fence_wait", 0)) & 1) or (op == CtrlOp.NOP and (int(f.get("fence_set", 0)) & 1)):
+                d0_pending = False
+                if op == CtrlOp.NOP and (int(f.get("fence_set", 0)) & 1):
+                    dma_st_needs_d0_drain = False
+            continue
+
+        if fam == "COND":
+            if d0_pending:
+                errors.append(f"@{pc} (COND): pending D0 fence must drain before ISA_COND (CND*)")
+            if int(f.get("fence_wait", 0)) & 1:
                 d0_pending = False
             continue
 
@@ -2058,6 +2190,17 @@ def validate_usc_3d_stream(
             if int(f.get("sf", 2)) == 1 and (int(f.get("fence_set", 0)) & 1):
                 d0_pending = True
 
+        elif fam == "DMA":
+            op = int(f["op"])
+            if int(f.get("sf", 0)) == 1:
+                d0_pending = True
+            if op == int(DmaOp.ST):
+                dma_st_needs_idf = True
+                dma_st_needs_d0_drain = True
+            elif op == int(DmaOp.IDF):
+                dma_st_needs_idf = False
+                d0_pending = False
+
         elif fam == "SMP":
             if int(f["dmn"]) > 2:
                 errors.append(f"@{pc} (SMP): invalid dimension dmn={f['dmn']} > 2")
@@ -2065,12 +2208,16 @@ def validate_usc_3d_stream(
                 errors.append(f"@{pc} (SMP): invalid sbmode={f['sbmode']} (valid {SMP_VALID_SB_MODES})")
             if int(f.get("fence_wait", 0)) & 1:
                 d0_pending = False
+            if int(f.get("sf", 2)) == 1:
+                d0_pending = True
 
         elif fam == "TAP":
             if int(f["dim_flags"]) not in (2, 3, 6, 7):
                 errors.append(f"@{pc} (TAP): invalid dim_flags={f['dim_flags']}")
             if int(f.get("fence_wait", 0)) & 1:
                 d0_pending = False
+            if int(f.get("sf", 2)) == 1:
+                d0_pending = True
 
         elif fam == "PSB_WR":
             wr_mode = int(f["wr_mode"])
@@ -2086,10 +2233,17 @@ def validate_usc_3d_stream(
             if not ok_psb and psb_err:
                 errors.append(f"@{pc} (PSB_WR): {psb_err}")
 
+            if dma_st_needs_idf:
+                errors.append(f"@{pc} (PSB_WR): prior DMA.ST requires DMA.IDF before PSB_WR")
+                dma_st_needs_idf = False
+            if dma_st_needs_d0_drain and saw_olchk:
+                errors.append(f"@{pc} (PSB_WR): prior DMA.ST/IDF requires CTRL.NOP (fence_set=1) before PSB_WR")
+                dma_st_needs_d0_drain = False
+
             if int(f.get("sf", 2)) == 1 and (int(f.get("fence_set", 0)) & 1):
                 if d0_pending:
                     errors.append(
-                        f"@{pc} (PSB_WR): Desched-Fence D0 still pending from prior PSB_WR; drain D0 before re-arming"
+                        f"@{pc} (PSB_WR): Desched-Fence D0 still pending; drain D0 before re-arming"
                     )
                 d0_pending = True
             elif int(f.get("fence_wait", 0)) & 1:
@@ -2103,17 +2257,23 @@ def validate_usc_3d_stream(
                     errors.append(f"@{pc} (PSB_WR): EMITPIX wr_mode=2 requires prior CTRL.WOP")
                 if bool(f["end_flag"]):
                     errors.append(f"@{pc} (PSB_WR): intermediate MRT EMITPIX wr_mode=2 must have end_flag=0")
+                if fbcdc_active and not bool(f["emit_tile_done"]):
+                    errors.append(f"@{pc} (PSB_WR): FBCDC intermediate MRT EMITPIX wr_mode=2 requires emit_tile_done=1")
+                saw_wop = False
                 pending_emitpix_rt = True
             elif wr_mode == PSB_WR_MODE_EMITPIX_FINAL:
                 if not saw_wop:
                     errors.append(f"@{pc} (PSB_WR): EMITPIX wr_mode=3 requires prior CTRL.WOP")
                 if not bool(f["end_flag"]) and not bool(f["emit_tile_done"]):
                     errors.append(f"@{pc} (PSB_WR): final EMITPIX wr_mode=3 requires end_flag=1 or emit_tile_done=1")
+                saw_wop = False
                 pending_emitpix_rt = False
 
         elif fam == "PSB_RD":
             if bool(f["is_64bit"]) and (int(f["pout"]) & 1) != 0:
                 errors.append(f"@{pc} (PSB_RD): 64-bit PSB_RD requires even pout")
+            if int(f.get("fence_wait", 0)) & 1:
+                d0_pending = False
             if int(f.get("sf", 2)) == 1 and (int(f.get("fence_set", 0)) & 1):
                 d0_pending = True
         else:
