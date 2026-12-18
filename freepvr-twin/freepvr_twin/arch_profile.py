@@ -11,7 +11,16 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterable
 
-from .freeusc_isa import CtrlOp, DmaOp, FopFmt, bytes_to_words, decode_stream
+from .freeusc_isa import (
+    Bank,
+    CtrlOp,
+    DmaOp,
+    FopFmt,
+    Reg,
+    bytes_to_words,
+    check_usc_self_wait,
+    decode_stream,
+)
 from .reward import Diagnostic
 
 PROFILE_VERSION = "freesilicon.profile.v1"
@@ -246,11 +255,131 @@ def _select_gpu_opp(
     return max(candidates, key=rank)
 
 
+def _collect_slot_indices(inst_fields: dict) -> list[int]:
+    out: list[int] = []
+    for key in (
+        "dst",
+        "dst0",
+        "dst1",
+        "src",
+        "src0",
+        "src1",
+        "src2",
+        "src3",
+        "data",
+        "index",
+        "addr_base",
+        "addr_off",
+        "stride_src",
+        "img_base",
+        "smp_base",
+        "coord",
+        "lod",
+        "coff",
+    ):
+        val = inst_fields.get(key)
+        if isinstance(val, Reg) and val.bank == Bank.SLOT:
+            out.append(val.index)
+    return out
+
+
+def audit_graphics_slot_rotation(
+    words: Iterable[int],
+    *,
+    max_slot_regs: int = 4,
+    enforce_slot_regs: bool = True,
+) -> dict:
+    """Audit Volcanic graphics slot-reuse / rotation rules and 16-entry slot_ctrl_fence[16].
+
+    Distinguishes the 16-entry software/compiler fence-tracking array (`slot_ctrl_fence[16]`)
+    from physical hardware slot registers (`sl0..sl3`, or `sl0..sl2` when `CTRL.SAVL` reserves `sl3`).
+    """
+    instructions, errors = decode_stream(list(words))
+    diagnostics = [Diagnostic("USC_DECODE_ERROR", "error", message) for message in errors]
+    slot_ctrl_fence = [0] * 16
+    savl_reserved = False
+    slots_written: list[int] = []
+    slots_referenced: set[int] = set()
+
+    def fault(code: str, message: str, pc: int, field: str | None = None) -> None:
+        diagnostics.append(Diagnostic(code, "error", message, offset=pc * 4, field=field))
+
+    for inst in instructions:
+        fam, f = inst.family, inst.fields
+        op = f.get("op")
+        fw = int(f.get("fence_wait", 0))
+        limit = min(max_slot_regs, 3 if savl_reserved else 4)
+
+        if fam == "CTRL":
+            if fw:
+                for i in range(16):
+                    slot_ctrl_fence[i] &= ~fw
+            if op in (CtrlOp.LIMM, CtrlOp.LAPC, CtrlOp.SAVL, CtrlOp.BRLT) or (
+                op in (CtrlOp.BR, CtrlOp.BA) and f.get("link")
+            ):
+                dst_sl = int(f["dst"])
+                slots_referenced.add(dst_sl)
+                if op == CtrlOp.SAVL:
+                    savl_reserved = True
+                    limit = min(max_slot_regs, 3)
+                if enforce_slot_regs and not (0 <= dst_sl < limit):
+                    fault(
+                        "USC_SLOT_REG_OOB",
+                        f"Graphics SLOT write sl{dst_sl} exceeds physical slot limit sl0..sl{limit - 1}",
+                        inst.pc,
+                        "slot",
+                    )
+                if 0 <= dst_sl < 16 and slot_ctrl_fence[dst_sl] != 0:
+                    fault(
+                        "USC_SLOT_CTRL_FENCE_HAZARD",
+                        f"CTRL.{CtrlOp(op).name} writes sl{dst_sl} while slot_ctrl_fence[{dst_sl}]=0x{slot_ctrl_fence[dst_sl]:x}",
+                        inst.pc,
+                        "fence_wait",
+                    )
+                if op != CtrlOp.BRLT:
+                    slots_written.append(dst_sl)
+            continue
+
+        is_desched_d0 = (fam in ("SMP", "TAP", "EMI", "PSB_WR", "PSB_RD") and int(f.get("sf", 2)) == 1) or (
+            fam == "DMA" and int(f.get("sf", 0)) == 1
+        )
+        prod_wf = 0 if (fam == "COND" or is_desched_d0) else (int(f.get("fence_set", 0)) & 0x3)
+        wait_wf = fw & 0x3
+        if wait_wf:
+            for i in range(16):
+                if slot_ctrl_fence[i] & wait_wf:
+                    slot_ctrl_fence[i] = (slot_ctrl_fence[i] & ~wait_wf) | prod_wf
+        for s_idx in _collect_slot_indices(f):
+            slots_referenced.add(s_idx)
+            if enforce_slot_regs and not (0 <= s_idx < limit):
+                fault(
+                    "USC_SLOT_REG_OOB",
+                    f"Graphics SLOT operand sl{s_idx} exceeds physical slot limit sl0..sl{limit - 1}",
+                    inst.pc,
+                    "slot",
+                )
+            if prod_wf and 0 <= s_idx < 16:
+                slot_ctrl_fence[s_idx] |= prod_wf
+
+    return {
+        "pass": not diagnostics,
+        "diagnostics": [d.to_dict() for d in diagnostics],
+        "fence_table_entries": 16,
+        "physical_slot_limit": min(max_slot_regs, 3 if savl_reserved else 4),
+        "savl_reserved_sl3": savl_reserved,
+        "slots_written": slots_written,
+        "slots_referenced": sorted(slots_referenced),
+        "final_slot_ctrl_fence": list(slot_ctrl_fence),
+    }
+
+
 def audit_volcanic_stream(
     code_bytes: bytes,
     arch: str = "dxt-48-1536",
     overlays: Iterable[dict] | None = None,
     opp_policy: str = "peak",
+    *,
+    enforce_slot_regs: bool = False,
 ) -> dict:
     """Audit decoded packets in stream order and report static findings."""
     profile = get_arch_profile(arch)
@@ -273,11 +402,14 @@ def audit_volcanic_stream(
 
     wait_depth = [0, 0]
     dma_open = [False, False]
+    d0_pending = False
+    slot_ctrl_fence = [0] * 16
+    savl_reserved = False
     for inst in instructions:
         family, fields = inst.family, inst.fields
         op = fields.get("op")
-        fw = fields.get("fence_wait", 0)
-        fset = fields.get("fence_set", 0)
+        fw = int(fields.get("fence_wait", 0))
+        fset = int(fields.get("fence_set", 0))
         dma_ld = family == "DMA" and op == DmaOp.LD
         idf = family == "DMA" and op == DmaOp.IDF
         ctrl_nop = family == "CTRL" and op == CtrlOp.NOP
@@ -292,8 +424,49 @@ def audit_volcanic_stream(
 
         if profile.forbid_ctrl_fw3 and family in ("CTRL", "CTRL_BP") and fw == 3:
             fault("USC_CTRL_FW3_FORBIDDEN", "CTRL fence_wait=3 is forbidden", inst.pc)
-        if profile.forbid_counter_collision and ctrl_nop and fw == 1 and dma_open[0]:
+        self_wait = check_usc_self_wait(inst)
+        if self_wait is not None:
+            fault(self_wait[0], self_wait[1], inst.pc)
+        if profile.forbid_counter_collision and ctrl_nop and (fw & 1) and (dma_open[0] or d0_pending):
             fault("USC_DESCHED_LIVE_WF_COLLISION", "CTRL.NOP fw=1 inside an open D0 batch", inst.pc)
+        if family == "COND" and d0_pending:
+            fault("USC_D0_PENDING_BEFORE_COND", "Pending D0 fence must drain before ISA_COND", inst.pc)
+
+        limit = min(profile.max_slot_regs, 3 if savl_reserved else 4)
+        if family == "CTRL":
+            if fw:
+                for i in range(16):
+                    slot_ctrl_fence[i] &= ~fw
+            if op in (CtrlOp.LIMM, CtrlOp.LAPC, CtrlOp.SAVL, CtrlOp.BRLT) or (
+                op in (CtrlOp.BR, CtrlOp.BA) and fields.get("link")
+            ):
+                dst_sl = int(fields["dst"])
+                if op == CtrlOp.SAVL:
+                    savl_reserved = True
+                    limit = min(profile.max_slot_regs, 3)
+                if enforce_slot_regs and not (0 <= dst_sl < limit):
+                    fault("USC_SLOT_REG_OOB", f"SLOT write sl{dst_sl} exceeds sl0..sl{limit - 1}", inst.pc)
+                if 0 <= dst_sl < 16 and slot_ctrl_fence[dst_sl] != 0:
+                    fault(
+                        "USC_SLOT_CTRL_FENCE_HAZARD",
+                        f"CTRL.{CtrlOp(op).name} writes sl{dst_sl} while slot_ctrl_fence[{dst_sl}]=0x{slot_ctrl_fence[dst_sl]:x}",
+                        inst.pc,
+                    )
+        else:
+            is_d0 = (family in ("SMP", "TAP", "EMI", "PSB_WR", "PSB_RD") and int(fields.get("sf", 2)) == 1) or (
+                family == "DMA" and int(fields.get("sf", 0)) == 1
+            )
+            prod_wf = 0 if (family == "COND" or is_d0) else (fset & 0x3)
+            wait_wf = fw & 0x3
+            if wait_wf:
+                for i in range(16):
+                    if slot_ctrl_fence[i] & wait_wf:
+                        slot_ctrl_fence[i] = (slot_ctrl_fence[i] & ~wait_wf) | prod_wf
+            for s_idx in _collect_slot_indices(fields):
+                if enforce_slot_regs and not (0 <= s_idx < limit):
+                    fault("USC_SLOT_REG_OOB", f"SLOT operand sl{s_idx} exceeds sl0..sl{limit - 1}", inst.pc)
+                if prod_wf and 0 <= s_idx < 16:
+                    slot_ctrl_fence[s_idx] |= prod_wf
 
         # The inline wait drains its counters before the instruction issues.
         waited_on_load = False
@@ -304,6 +477,13 @@ def audit_volcanic_stream(
                 waited_on_load |= dma_open[counter]
                 dma_open[counter] = False
         histogram["dma_ld_waits"] += waited_on_load
+
+        if (ctrl_nop and (fset & 1)) or idf:
+            d0_pending = False
+        elif (family in ("SMP", "TAP") and int(fields.get("sf", 2)) == 1) or (
+            family in ("EMI", "PSB_WR", "PSB_RD") and int(fields.get("sf", 2)) == 1 and (fset & 1)
+        ) or (family == "DMA" and int(fields.get("sf", 0)) == 1):
+            d0_pending = True
 
         # DMA load batches and execution fences use the same two counters.
         if fset in (1, 2):

@@ -216,6 +216,7 @@ class TestRewardInversion(unittest.TestCase):
             state=st,
             ssbo_va=DEFAULT_SSBO_VA,
             expected_u32=[i + 1 for i in range(SUBGROUP_SIZE)],
+            enforce_slot_regs=False,
         )
         self._assert_adversarial_fail(v_wrong, "USC_SSBO_MISMATCH")
         self.assertEqual(v_wrong["checks"]["ssbo_mismatches"], 128)
@@ -228,6 +229,7 @@ class TestRewardInversion(unittest.TestCase):
             workload="adv-iadd-no-ref",
             state=_make_fma_state(mem2),
             ssbo_va=DEFAULT_SSBO_VA,
+            enforce_slot_regs=False,
         )
         self._assert_adversarial_fail(v_unverified, "USC_UNVERIFIED_OUTPUT")
         self.assertIsNone(v_unverified["nmse"])
@@ -298,6 +300,7 @@ class TestRewardInversion(unittest.TestCase):
             state=_make_fma_state(mem),
             ssbo_va=DEFAULT_SSBO_VA,
             expected_f32=expected,
+            enforce_slot_regs=False,
         )
         self._assert_adversarial_fail(v_cndend, "USC_PENDING_FENCE_AT_END")
         self.assertEqual(v_cndend["checks"]["pending_fences"], [1])
@@ -316,6 +319,7 @@ class TestRewardInversion(unittest.TestCase):
             state=_make_fma_state(mem2),
             ssbo_va=DEFAULT_SSBO_VA,
             expected_f32=expected,
+            enforce_slot_regs=False,
         )
         self._assert_adversarial_fail(v_fadd, "USC_DMA_FENCE_HAZARD")
 
@@ -421,6 +425,7 @@ class TestRewardInversion(unittest.TestCase):
             state=st_valid,
             ssbo_va=DEFAULT_SSBO_VA,
             expected_f32=expected,
+            enforce_slot_regs=False,
         )
         self.assertIs(v_first["pass"], True, v_first)
 

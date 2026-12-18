@@ -49,6 +49,7 @@ from .freeusc_isa import (
     SR_PIX_Y,
     SR_RENDER_TGT_ID,
     SR_VALID_MASK,
+    check_usc_self_wait,
     decode_stream,
     is_valid_psb_wr,
 )
@@ -195,15 +196,18 @@ class VolcanicUSCState:
         sr_init: Optional[Dict[int, Sequence[int]]] = None,
         pout_init: Optional[Dict[int, Sequence[int]]] = None,
         memory: Optional[GlobalMemory] = None,
+        poison_uninit: bool = True,
     ) -> None:
         if not (1 <= num_lanes <= SUBGROUP_SIZE):
             raise ValueError(f"num_lanes must be in 1..{SUBGROUP_SIZE}")
         self.num_lanes = num_lanes
         self.mem = memory if memory is not None else GlobalMemory()
+        self.poison_uninit = poison_uninit
+        poison_val = 0xA5A5A5A5 if poison_uninit else 0
 
         # Per-lane register files (indexed [reg][lane])
-        self.temp: List[List[int]] = [[0] * num_lanes for _ in range(256)]
-        self.internal: List[List[int]] = [[0] * num_lanes for _ in range(8)]
+        self.temp: List[List[int]] = [[poison_val] * num_lanes for _ in range(256)]
+        self.internal: List[List[int]] = [[poison_val] * num_lanes for _ in range(8)]
         self.vi: List[List[int]] = [[0] * num_lanes for _ in range(128)]
         self.sr: List[List[int]] = [[0] * num_lanes for _ in range(64)]
         self.pred: List[List[int]] = [[0] * num_lanes for _ in range(7)]
@@ -211,7 +215,7 @@ class VolcanicUSCState:
         self.emc: List[int] = [0] * num_lanes
 
         # Uniform / shared register files
-        self.slot: List[int] = [0] * 16
+        self.slot: List[int] = [poison_val] * 16
         self.sh: List[int] = [0] * 512
         self.cs: List[int] = [0] * 1024
 
@@ -265,6 +269,9 @@ class VolcanicUSCState:
         self.wg_barriers: int = 0
         self.olchk_executed: bool = False
         self.wop_executed: bool = False
+        self.d0_pending: bool = False
+        self.slot_ctrl_fence: List[int] = [0] * 16
+        self.slot_writes_seen: List[int] = []
         self.uvsw_ended: bool = False
         self.uvsw_vertices: List[Dict[int, List[int]]] = [{}]
         self.isp_feedback: List[Dict[str, Any]] = []
@@ -459,11 +466,44 @@ def _apply_atomic(atomop: int, old: int, val: int, cmp_val: int, bits: int) -> i
     raise ValueError(f"Unsupported atomop={atomop}")
 
 
+def _inst_slot_indices(inst: DecodedInst) -> List[int]:
+    """Return all SLOT register indices referenced in operands of a decoded instruction."""
+    indices: List[int] = []
+    for key in (
+        "dst",
+        "dst0",
+        "dst1",
+        "src",
+        "src0",
+        "src1",
+        "src2",
+        "src3",
+        "data",
+        "index",
+        "addr_base",
+        "addr_off",
+        "stride_src",
+        "img_base",
+        "smp_base",
+        "coord",
+        "lod",
+        "coff",
+    ):
+        val = inst.fields.get(key)
+        if isinstance(val, Reg) and val.bank == Bank.SLOT:
+            indices.append(val.index)
+    return indices
+
+
 def simulate_words(
     words: Sequence[int],
     state: VolcanicUSCState,
     *,
     max_steps: int = 100_000,
+    strict_silicon: bool = True,
+    enforce_slot_regs: bool = True,
+    max_slot_regs: int = 4,
+    shader_stage: str = "compute",
 ) -> SimResult:
     """Decode and execute a Volcanic USC compute shader across 128 lanes."""
     insts, dec_errs = decode_stream(words)
@@ -495,11 +535,43 @@ def simulate_words(
     warned_pcs: set[int] = set()
     written_spans: List[Tuple[int, int]] = []
     pending_reg_fences: Dict[Tuple[Bank, int], int] = {}
+    slot_dma_fence: List[int] = [0] * 16
+    dma_d0_open = False
+    savl_reserved = False
 
     # Latency weights in USC clock cycles (6 USCs @ 1 GHz, 128-wide wave)
     cycle_cost = 0
 
+    def _effective_slot_limit() -> int:
+        return min(max_slot_regs, 3 if savl_reserved else 4)
+
+    def _check_slot_limit(slot_idx: int, pc: int) -> None:
+        if not enforce_slot_regs:
+            return
+        limit = _effective_slot_limit()
+        if slot_idx < 0 or slot_idx >= limit:
+            raise _SimFault(
+                "USC_SLOT_REG_OOB",
+                f"SLOT register sl{slot_idx} exceeds physical slot limit sl0..sl{limit - 1} ({shader_stage}) at @{pc}",
+                offset=pc * 4,
+                field="slot",
+            )
+
+    def _check_slot_ctrl_hazard(slot_idx: int, pc: int, op_label: str) -> None:
+        if not strict_silicon:
+            return
+        live_mask = (state.slot_ctrl_fence[slot_idx] | slot_dma_fence[slot_idx]) if 0 <= slot_idx < 16 else 0
+        if live_mask:
+            raise _SimFault(
+                "USC_SLOT_CTRL_FENCE_HAZARD",
+                f"{op_label} overwrites sl{slot_idx} while transitive wait-fence mask 0x{live_mask:x} is pending at @{pc}",
+                offset=pc * 4,
+                field="fence_wait",
+            )
+
     def _check_reg_fence(reg: Reg, offset: int, access: str, pc: int) -> None:
+        if reg.bank == Bank.SLOT:
+            _check_slot_limit(reg.index + offset, pc)
         if not pending_reg_fences or reg.bank in _UNFENCED_BANKS:
             return
         key = (reg.bank, reg.index + offset)
@@ -542,18 +614,52 @@ def simulate_words(
                     offset=inst.pc * 4,
                     field="fence_wait",
                 )
+            if strict_silicon:
+                self_wait = check_usc_self_wait(inst)
+                if self_wait is not None:
+                    raise _SimFault(
+                        self_wait[0],
+                        self_wait[1],
+                        offset=inst.pc * 4,
+                        field="fence_wait",
+                    )
+
+            is_ctrl_end = fam == "CTRL" and int(f.get("op", -1)) == CtrlOp.END
+            is_ctrl_nop = fam == "CTRL" and int(f.get("op", -1)) == CtrlOp.NOP
+            if strict_silicon and is_ctrl_nop and (fw & 1) and (state.d0_pending or dma_d0_open):
+                raise _SimFault(
+                    "USC_DESCHED_LIVE_WF_COLLISION",
+                    f"CTRL.NOP fence_wait=1 issued inside an open D0 batch at @{inst.pc}",
+                    offset=inst.pc * 4,
+                    field="fence_wait",
+                )
+            if strict_silicon and fam == "COND" and state.d0_pending:
+                raise _SimFault(
+                    "USC_D0_PENDING_BEFORE_COND",
+                    f"Pending D0 fence must drain via CTRL.NOP (fence_set=1) before ISA_COND at @{inst.pc}",
+                    offset=inst.pc * 4,
+                    field="sf",
+                )
+
             if fw:
                 for counter in (1, 2):
                     if fw & counter:
                         state.fences_pending.discard(counter)
+                if fw & 1:
+                    dma_d0_open = False
                 if pending_reg_fences:
                     for reg_key in [k for k, c in pending_reg_fences.items() if c in (1, 2) and (fw & c)]:
                         del pending_reg_fences[reg_key]
+                for s_idx in range(16):
+                    slot_dma_fence[s_idx] &= ~fw
+                if fam == "CTRL":
+                    for s_idx in range(16):
+                        state.slot_ctrl_fence[s_idx] &= ~fw
                 cycle_cost += 4
 
-            is_ctrl_end = fam == "CTRL" and int(f.get("op", -1)) == CtrlOp.END
-            is_ctrl_nop = fam == "CTRL" and int(f.get("op", -1)) == CtrlOp.NOP
-            is_desched_d0 = int(f.get("sf", 2)) == 1
+            is_desched_d0 = (fam in ("SMP", "TAP", "EMI", "PSB_WR", "PSB_RD") and int(f.get("sf", 2)) == 1) or (
+                fam == "DMA" and int(f.get("sf", 0)) == 1
+            )
             if (
                 fam not in ("DMA", "CTRL_BP")
                 and not is_ctrl_end
@@ -563,6 +669,51 @@ def simulate_words(
                 fset_non_dma = int(f.get("fence_set", 0))
                 if fset_non_dma:
                     state.fences_pending.add(fset_non_dma)
+
+            if fam not in ("CTRL", "CTRL_BP"):
+                prod_wf = 0 if (fam == "COND" or is_desched_d0) else (int(f.get("fence_set", 0)) & 0x3)
+                wait_wf = fw & 0x3
+                if fam == "DMA":
+                    if wait_wf:
+                        for s_idx in range(16):
+                            if state.slot_ctrl_fence[s_idx] & wait_wf:
+                                state.slot_ctrl_fence[s_idx] = (state.slot_ctrl_fence[s_idx] & ~wait_wf) | prod_wf
+                    if prod_wf:
+                        for s_idx in _inst_slot_indices(inst):
+                            _check_slot_limit(s_idx, inst.pc)
+                            if 0 <= s_idx < 16:
+                                slot_dma_fence[s_idx] |= prod_wf
+                else:
+                    if wait_wf:
+                        for s_idx in range(16):
+                            if state.slot_ctrl_fence[s_idx] & wait_wf:
+                                state.slot_ctrl_fence[s_idx] = (state.slot_ctrl_fence[s_idx] & ~wait_wf) | prod_wf
+                    for s_idx in _inst_slot_indices(inst):
+                        _check_slot_limit(s_idx, inst.pc)
+                        if prod_wf and 0 <= s_idx < 16:
+                            state.slot_ctrl_fence[s_idx] |= prod_wf
+
+            if strict_silicon and fam in ("SMP", "TAP"):
+                if int(f.get("sf", 2)) == 1:
+                    state.d0_pending = True
+            elif strict_silicon and fam == "EMI":
+                if int(f.get("sf", 2)) == 1 and (int(f.get("fence_set", 0)) & 1):
+                    state.d0_pending = True
+            elif strict_silicon and fam == "PSB_WR":
+                if int(f.get("sf", 2)) == 1 and (int(f.get("fence_set", 0)) & 1):
+                    if state.d0_pending:
+                        raise _SimFault(
+                            "USC_D0_PENDING_REARM",
+                            f"PSB_WR re-armed D0 fence before prior D0 drained at @{inst.pc}",
+                            offset=inst.pc * 4,
+                            field="sf",
+                        )
+                    state.d0_pending = True
+            elif strict_silicon and fam == "PSB_RD":
+                if int(f.get("sf", 2)) == 1 and (int(f.get("fence_set", 0)) & 1):
+                    state.d0_pending = True
+            elif strict_silicon and fam == "DMA" and int(f.get("sf", 0)) == 1:
+                state.d0_pending = True
 
             if fam == "CTRL":
                 cycle_cost += 2
@@ -588,10 +739,16 @@ def simulate_words(
                     halted = True
                     break
                 if op == CtrlOp.NOP:
+                    if int(f.get("fence_set", 0)) & 1:
+                        state.d0_pending = False
                     idx += 1
                     continue
                 if op == CtrlOp.LIMM:
-                    state.slot[int(f["dst"])] = int(f["imm"]) & U32_MASK
+                    dst_sl = int(f["dst"])
+                    _check_slot_limit(dst_sl, inst.pc)
+                    _check_slot_ctrl_hazard(dst_sl, inst.pc, "CTRL.LIMM")
+                    state.slot_writes_seen.append(dst_sl)
+                    state.slot[dst_sl] = int(f["imm"]) & U32_MASK
                     idx += 1
                     continue
                 if op == CtrlOp.WGBARRIER:
@@ -608,7 +765,20 @@ def simulate_words(
                     idx += 1
                     continue
                 if op == CtrlOp.LAPC:
-                    state.slot[int(f["dst"])] = (inst.pc + int(f["rel_offset"])) & U32_MASK
+                    dst_sl = int(f["dst"])
+                    _check_slot_limit(dst_sl, inst.pc)
+                    _check_slot_ctrl_hazard(dst_sl, inst.pc, "CTRL.LAPC")
+                    state.slot_writes_seen.append(dst_sl)
+                    state.slot[dst_sl] = (inst.pc + int(f["rel_offset"])) & U32_MASK
+                    idx += 1
+                    continue
+                if op == CtrlOp.SAVL:
+                    dst_sl = int(f["dst"])
+                    _check_slot_limit(dst_sl, inst.pc)
+                    _check_slot_ctrl_hazard(dst_sl, inst.pc, "CTRL.SAVL")
+                    savl_reserved = True
+                    state.slot_writes_seen.append(dst_sl)
+                    state.slot[dst_sl] = int(f.get("imm", 0)) & U32_MASK
                     idx += 1
                     continue
                 if op in (CtrlOp.BR, CtrlOp.BA, CtrlOp.BRLT):
@@ -616,6 +786,8 @@ def simulate_words(
                     take = False
                     if op == CtrlOp.BRLT:
                         dst_sl = int(f["dst"])
+                        _check_slot_limit(dst_sl, inst.pc)
+                        _check_slot_ctrl_hazard(dst_sl, inst.pc, "CTRL.BRLT")
                         cnt = (state.slot[dst_sl] - 1) & U32_MASK
                         state.slot[dst_sl] = cnt
                         take = cnt != 0
@@ -631,7 +803,11 @@ def simulate_words(
                         raise ValueError(f"Unsupported CTRL branch BCC={bcc} at @{inst.pc}")
                     if take:
                         if f["link"]:
-                            state.slot[int(f["dst"])] = (inst.pc + inst.length) & U32_MASK
+                            dst_sl = int(f["dst"])
+                            _check_slot_limit(dst_sl, inst.pc)
+                            _check_slot_ctrl_hazard(dst_sl, inst.pc, "CTRL.BR(link)")
+                            state.slot_writes_seen.append(dst_sl)
+                            state.slot[dst_sl] = (inst.pc + inst.length) & U32_MASK
                         target_pc = int(f["imm"]) if op == CtrlOp.BA else (inst.pc + int(f["rel_offset"]))
                         if target_pc not in pc_to_idx:
                             raise ValueError(f"Branch at @{inst.pc} landed on non-instruction dword @{target_pc}")
@@ -998,6 +1174,9 @@ def simulate_words(
                 if op == DmaOp.IDF:
                     state.fences_pending.clear()
                     pending_reg_fences.clear()
+                    slot_dma_fence[:] = [0] * 16
+                    dma_d0_open = False
+                    state.d0_pending = False
                     if fset:
                         state.fences_pending.add(fset)
                     idx += 1
@@ -1084,6 +1263,8 @@ def simulate_words(
 
                 if fset != 0:
                     state.fences_pending.add(fset)
+                    if op == DmaOp.LD and fset == 1:
+                        dma_d0_open = True
                 elif lanes:
                     state.fences_pending.add(0)
 
@@ -1318,11 +1499,24 @@ def evaluate_compute_shader(
     expected_f32: Optional[Sequence[float]] = None,
     f32_tol: float = 1e-4,
     max_steps: int = 100_000,
+    strict_silicon: bool = True,
+    enforce_slot_regs: bool = True,
+    max_slot_regs: int = 4,
+    poison_uninit: bool = True,
+    shader_stage: str = "compute",
 ) -> Dict[str, Any]:
     """Run a 128-lane Volcanic USC simulation and emit a freesilicon.twin.v1 verdict."""
     t0 = time.perf_counter()
-    st = state if state is not None else VolcanicUSCState()
-    sim = simulate_words(words, st, max_steps=max_steps)
+    st = state if state is not None else VolcanicUSCState(poison_uninit=poison_uninit)
+    sim = simulate_words(
+        words,
+        st,
+        max_steps=max_steps,
+        strict_silicon=strict_silicon,
+        enforce_slot_regs=enforce_slot_regs,
+        max_slot_regs=max_slot_regs,
+        shader_stage=shader_stage,
+    )
 
     diags = list(sim.diagnostics)
     passed = sim.passed
