@@ -22,14 +22,16 @@ Target requirement: `>= 1,000` validations/simulations per minute and `< 5 ms` p
 
 ## 3. Killer Proof: Mesa `pco` Stage G3B Compute Binaries (`fma32` & `iadd_sg`)
 
-Both actual ARM64 Mesa `pco` Stage G3B Volcanic compute binaries (`fma32` 352 B / 88 dwords and `iadd_sg` 276 B / 69 dwords) were decoded and executed strictly against the authoritative Volcanic hardware ISA specification (`VOLCANIC-USC-ISA-MAP.md` + `VOLCANIC-USC-OPCODES.md`) using the exact `vk_volcanic_compute_smoke` 128-lane SSBO descriptor setup (`sh0:sh1 = 40-bit VA 0x008010000000`, `sh2 = 4096`, `sh3 = 0`, `cs0 = workgroup_id.x = 0`, `vi0 = local_invocation_index = 0..127`).
+> **Fixture correction:** both binaries were first emitted with `BCC=1` on the skip branch at `@17`. `BCC=1` is `any_exec`, so it skips the body whenever a lane is active; an earlier twin modelled `1` and `2` the wrong way round and passed it. The fixtures now carry `BCC=2` (`none_exec`) in that one instruction, which is the mapping the `freesilicon/mesa` backend now uses. All other dwords are as emitted. The original `fma32` encoding now fails with `USC_UNWRITTEN_OUTPUT` (`test_cxtp_isa_corrections.py`).
+
+Both ARM64 Mesa `pco` Stage G3B Volcanic compute binaries (`fma32` 352 B / 88 dwords and `iadd_sg` 276 B / 69 dwords) were decoded and executed strictly against the authoritative Volcanic hardware ISA specification (`VOLCANIC-USC-ISA-MAP.md` + `VOLCANIC-USC-OPCODES.md`) using the exact `vk_volcanic_compute_smoke` 128-lane SSBO descriptor setup (`sh0:sh1 = 40-bit VA 0x008010000000`, `sh2 = 4096`, `sh3 = 0`, `cs0 = workgroup_id.x = 0`, `vi0 = local_invocation_index = 0..127`).
 
 ### 3.1 `fma32` (352 B / 88 dwords) — **PASS (BIT-EXACT, 128 / 128 LANES)**
 
 - **Shader**: `buf.data[i] = fma(x, 2.0, x + 1.0)` initialized with `x = (float)i` for `i in 0..127`.
 - **Verdict**: `pass = true`, `reward = 0.997424`, `nmse = 0.0`, `max_abs_err = 0.0`, `ssbo_mismatches = 0 / 128`, `dynamic_steps = 33`, `temps_used = 5`, `shareds_used = 4`, `sram_bytes = 2588`, `est_hw_us = 0.166`, `eval_ms = 3.25 ms`.
 - **Execution Trace Summary**:
-  - `@00..@17`: Local invocation bounds check (`vi0 < 128`), `COND.CNDST`, `CTRL.BR bcc=1 (+69 -> @86)` not taken (all 128 lanes active).
+  - `@00..@17`: Local invocation bounds check (`vi0 < 128`), `COND.CNDST`, `CTRL.BR bcc=2 (+69 -> @86)` not taken (`none_exec` is false: all 128 lanes active).
   - `@19..@50`: Computes `gl_GlobalInvocationID.x * 4` via `INT.IMUL` (`sc61 = 4`) and 64-bit BDA address `(r1, r2) = sh0:sh1 + i*4 + signext(sh3)`.
   - `@53`: `DMA.LD dst=r1, base=r1:r2, bytes=4, fset=1` loads `x = (float)i`.
   - `@57`: `FOP.FADD fw=1 r2 = r1 + sc1(1.0f)`.

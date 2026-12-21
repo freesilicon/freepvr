@@ -11,6 +11,7 @@
 - **`[V-ROUNDTRIP]`**: Verified by clean-room Python framing, decode, re-encode round-trip, and branch-target landing checks on real shipping `DXT-48-1536` shader binaries (`1,378` shaders from `rgx.sh.71.2.2448.1212` + `549` embedded `25.3@6908880` shaders = `1,927` total shaders, `38,967` instructions).
 - **`[V-PROBE]`**: Independently observed and isolated via public Khronos Vulkan black-box differential GLSL/SPIR-V probes (`VK_KHR_pipeline_binary` / `vkGetPipelineCacheData`) on stock Pixel 11 `CXTP-48-1536 MC1` (`26.1@6967606`), with zero proprietary binary disassembly (`proof/kodiak-blackbox-verification/PROOF.md`).
 - **`[V-HW]`**: Verified by live Vulkan GPU compute and 3D offscreen `vkQueueSubmit` execution with host readback (`18 PASS / 0 FAIL / 0 SKIP`, `probes/vk_blackbox_verify.c`).
+- **`[INF]`**: Inferred from verified facts, not directly observed. Treat as unverified until probed.
 - **`[OPEN]`**: Unreferenced in shipping binaries or requires additional differential probe confirmation (`tools/freeusc/volcanic_bitdiff.py`).
 
 ## Gap Closure Scorecard
@@ -66,9 +67,14 @@ Every Volcanic USC instruction consists of `N ∈ {1, 2, 3, 4}` little-endian `u
 - **Trailing-default decompression**: When `N < max_words(family)`, omitted words `W[N..max_words-1]` are reconstructed with the family's exact 31-bit hardware default constants (Section 1.2).
 - **Forced minimum length (`min_words`)**: The encoder supports `min_words ∈ {1..4}` (used for label alignment padding and patchable `BR`/`LIMM`/`PHAS` slots). Extra trailing words carry the family's default 31-bit payload (zeros for `CTRL`/`COND` words 2–3), with bit 31 set **only** on `W[N-1]`.
 
-### 1.2 Complete 17-Family `W0[6:0]` Prefix Decode Table `[V-BIN]` `[V-ROUNDTRIP]`
+### 1.2 Complete `W0[6:0]` Prefix Decode Table (17 `DXT` Families + `CXTP` `AP`) `[V-BIN]` `[V-ROUNDTRIP]`
 
-`W0[6:0]` (128 possible values) uniquely identifies the instruction family: `109` valid prefix codes across `17` families (with `BIT` and `CTRL` each having two sub-encodings) and `19` reserved/invalid codes.
+`W0[6:0]` (128 possible values) uniquely identifies the instruction family (`BIT` and `CTRL` each have two sub-encodings):
+
+- **`DXT-48-1536`**: `109` valid codes across `17` families, `19` invalid codes (the `17` below plus `0x28`/`0x68`).
+- **`CXTP-48-1536`**: `16` families. `AP` (`0x28`/`0x68`) is new; the encoder has no `RSTORE` (`0x02`/`0x42`) or `RLOAD` (`0x12`/`0x52`) family, which leaves `107` codes in use. Whether `CXTP` silicon still accepts the `RSTORE`/`RLOAD` codes is `[OPEN]`.
+
+The Type IDs below are the `DXT` compiler's internal numbering. They shift on `CXTP` and never appear in the instruction stream.
 
 | Type ID | Family | `W0[6:0]` Bit Pattern | Hex Codes (`W0 & 0x7f`) | Count | Max Words | Default `W1` (31b) | Default `W2` (31b) | Default `W3` (31b) |
 |---:|---|---|---|---:|---:|---|---|---|
@@ -81,19 +87,20 @@ Every Volcanic USC instruction consists of `N ∈ {1, 2, 3, 4}` little-endian `u
 | `5` | **`ITR`** | `x001100` | `0x0c`, `0x4c` | 2 | 3 | `0x21000080` | `0x00002000` | — |
 | `6` | **`DMA`** | `x001110` | `0x0e`, `0x4e` | 2 | 4 | `0x00000000` | `0x00000000` | `0x00000000` |
 | `7` | **`EMI`** | `0111010` (`W0[6]=0` req.) | `0x3a` | 1 | 2 | `0x0000304a` | — | — |
-| `8` | **`RSTORE`** | `x000010` | `0x02`, `0x42` | 2 | 2 | `0x00000000` | — | — |
+| `8` | **`RSTORE`** (`DXT` only) | `x000010` | `0x02`, `0x42` | 2 | 2 | `0x00000000` | — | — |
 | `9` | **`PSB_WR`** | `x101010` | `0x2a`, `0x6a` | 2 | 3 | `0x00010030` | `0x00001008` | — |
 | `10` | **`PSB_RD`** | `x101100` | `0x2c`, `0x6c` | 2 | 2 | `0x00000000` | — | — |
-| `11` | **`RLOAD`** | `x010010` | `0x12`, `0x52` | 2 | 2 | `0x00000000` | — | — |
+| `11` | **`RLOAD`** (`DXT` only) | `x010010` | `0x12`, `0x52` | 2 | 2 | `0x00000000` | — | — |
 | `12` | **`SMP`** | `0111110` (`W0[6]=0` req.) | `0x3e` | 1 | 4 | `0x42400008` | `0x000c0100` | `0x00000000` |
 | `13` | **`AF32`** | `x011010` | `0x1a`, `0x5a` | 2 | 2 | `0x00000200` | — | — |
 | `14a` | **`CTRL`** (`BREAKPOINT`) | `x001000` | `0x08`, `0x48` | 2 | 4 | `0x00000000` | `0x00000000` | `0x00000000` |
 | `14b` | **`CTRL`** (`ENC`) | `x011100` | `0x1c`, `0x5c` | 2 | 4 | `0x00000000` | `0x00000000` | `0x00000000` |
 | `15` | **`COND`** | `x011110` | `0x1e`, `0x5e` | 2 | 2 (pad to 4) | `0x00000020` | `0x00000000` | `0x00000000` |
 | `16` | **`TAP`** | `0111100` (`W0[6]=0` req.) | `0x3c` | 1 | 2 | `0x00040024` | — | — |
-| — | **`INVALID`** | Remaining 19 even codes | `0x04,0x14,0x22,0x24,0x28,0x2e,0x32,0x34,0x44,0x54,0x62,0x64,0x68,0x6e,0x72,0x74,0x7a,0x7c,0x7e` | 19 | — | — | — | — |
+| — | **`AP`** (`CXTP` only) | `x101000` | `0x28`, `0x68` | 2 | 2 | `0x00000084` | — | — |
+| — | **`INVALID`** | Remaining 17 even codes | `0x04,0x14,0x22,0x24,0x2e,0x32,0x34,0x44,0x54,0x62,0x64,0x6e,0x72,0x74,0x7a,0x7c,0x7e` | 17 | — | — | — | — |
 
-> †Note: `BIT` (`3a`) matches `W0[3:0] == 0x6` (`0bxxxx110`, NOT `0bxxxx1110`!). `EMI` (`0x3a`), `SMP` (`0x3e`), and `TAP` (`0x3c`) strictly require `W0[6] == 0` (`0x7a`, `0x7e`, `0x7c` are `INVALID`). **[V-PROBE] Extension (`CXTP-48-1536`, `26.1`)**: While `25.3@6908880` `[V-BIN]` left `0x28`/`0x68` unreferenced (`INVALID`), live `VK_KHR_pipeline_binary` captures (`28_subgroup_add_128`) emit 2-dword instructions under prefix `W0[5:0] = 0x28` (subfamily `AP` `op=0`, `freepvr_twin/freeusc_isa.py`), leaving 17 unreferenced even codes (`0x04,0x14,0x22,0x24,0x2e,0x32,0x34,0x44,0x54,0x62,0x64,0x6e,0x72,0x74,0x7a,0x7c,0x7e`).
+> †Note: `BIT` (`3a`) matches `W0[3:0] == 0x6` (`0bxxxx110`, NOT `0bxxxx1110`!). `EMI` (`0x3a`), `SMP` (`0x3e`), and `TAP` (`0x3c`) strictly require `W0[6] == 0` (`0x7a`, `0x7e`, `0x7c` are `INVALID`). `0x28`/`0x68` are `INVALID` on `DXT` `[V-BIN]`; on `CXTP` they are the `AP` family (Section 3.6), which `28_subgroup_add_128` emits in live `VK_KHR_pipeline_binary` captures `[V-PROBE]`.
 
 ### 1.3 Alignment & Padding Rules `[V-BIN]` `[V-ROUNDTRIP]`
 
@@ -239,10 +246,14 @@ All non-`CTRL` families (`MOV`, `DMA`, `COND`, `FOP`, `INT`, `BIT`, `ITR`, `SMP`
 | **`sr8`** | `0x08` | No | **Face orientation** (`GetFaceTypeSource`: `front_facing`) | `44` | **MOVED (`44 → 8`)** | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 | **`sr9`** | `0x09` | Yes | **Cluster / USC task / local-memory base ID** (`SetLocalMemoryLocations`, `EmitInstanceAddressCalc`, `EmitGetInstanceOffset`, `Ray_GetRayStateOffset`) | — | New / Moved | `[V-BIN]` |
 | **`sr11`** | `0x0b` | No | **Slot number** (`slot_num`, `EmitInstanceAddressCalc`, `EmitGetInstanceOffset`) | — | New / Moved | `[V-BIN]` |
-| **`sr14`** | `0x0e` | No | **Instance / Subgroup lane number** (`inst_num`, `0..127` on 128-wide Volcanic! Used by `ConvertSubgroup*`, `ExpandFDSXY_FOP`, `EmitPerInstanceLoop`, `EmitInstanceAddressCalc`, `Ray_GetRayStateOffset`) | `51` | **MOVED (`51 → 14`)** | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
+| **`sr14`** | `0x0e` | No | **Instance / Subgroup lane number** (`inst_num`, `0..127` on 128-wide Volcanic! Bit `0` is the lane's quad X position and bit `1` its quad Y position `[V-BIN]`. Used by `ConvertSubgroup*`, `ExpandFDSXY_FOP`, `EmitPerInstanceLoop`, `EmitInstanceAddressCalc`, `Ray_GetRayStateOffset`) | `51` | **MOVED (`51 → 14`)** | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 | **`sr16`** | `0x10` | No | **Task / sub-slot offset** (`EmitInstanceAddressCalc`, `EmitGetInstanceOffset`) | — | New / Moved | `[V-BIN]` |
 | **`sr17..20`** | `0x11..0x14` | No | **Tile Load Offset `0..3`** (`GetTileOffsetSR.auLDSpecialRegisters[0..3]`, `CopyPSOutputs`) | `32..35` (`pixout0..3`) | **REPLACED** | `[V-BIN]` |
 | **`sr21..24`** | `0x15..0x18` | No | **Tile Store Offset `0..3`** (`GetTileOffsetSR.auSTSpecialRegisters[0..3]`, `CopyPSOutputs`) | — | **NEW** | `[V-BIN]` |
+| **`sr27`** | `0x1b` | No | **Pixel position X** (`POSITIONPIXEL.x`; `gl_FragCoord.x` in `g10_fs_builtins`) | — | **NEW** | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
+| **`sr28`** | `0x1c` | No | **Sample position X** (`POSITIONSAMPLE.x`) | — | **NEW** | `[V-BIN]` |
+| **`sr29`** | `0x1d` | No | **Pixel position Y** (`POSITIONPIXEL.y`; `gl_FragCoord.y` in `g10_fs_builtins`) | — | **NEW** | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
+| **`sr30`** | `0x1e` | No | **Sample position Y** (`POSITIONSAMPLE.y`) | — | **NEW** | `[V-BIN]` |
 | **`sr33`** | `0x21` | No | **Pixel X coordinate** (`ExpandIterationInstructionToALU` mode 0, `ConvertInstToIntermediateF32`) | `49`/`96`/`114` | **MOVED** | `[V-BIN]` |
 | **`sr34`** | `0x22` | No | **Centroid / Sample-mode-1 X coordinate** (`ExpandIterationInstructionToALU` mode 1) | — | **NEW** | `[V-BIN]` |
 | **`sr35`** | `0x23` | No | **Pixel Y coordinate** (`ExpandIterationInstructionToALU` mode 0, `ConvertInstToIntermediateF32`) | `96` | **MOVED** | `[V-BIN]` |
@@ -261,7 +272,7 @@ All non-`CTRL` families (`MOV`, `DMA`, `COND`, `FOP`, `INT`, `BIT`, `ITR`, `SMP`
 | **`sr56`** | `0x38` | No | **Local-memory address instance offset** (`SetLocalMemoryLocations`) | `112` | **MOVED (`112 → 56`)** | `[V-BIN]` |
 | **`sr58`** | `0x3a` | Yes | **Cluster / Core number** (`GetCoreNumber` `[1,1,58,1,1]`, `EmitInstanceAddressCalc`, `EmitGetInstanceOffset`) | `45` | **MOVED (`45 → 58`)** | `[V-BIN]` |
 | **`sr59`** | `0x3b` | No | **Ray state / instance slot** (`Ray_GetRayStateOffset`) | — | **NEW (Volcanic RT)** | `[V-BIN]` |
-| `sr4,6,10,12,13,15,25..32,37,51,57,60` | — | No | Unreferenced in stock `25.3` `libusc.so` paths; **[V-PROBE] / `[V-HW]` update (`26.1` `CXTP-48-1536`)**: **`sr27`** & **`sr29`** observed directly in `g10_fs_builtins` FS (`@00`, `@04`) computing `gl_FragCoord.xy` (`hw_gfx_ppp_cull_winding` PASS). `gl_WorkGroupID.xyz` (`51_sr_wgid_xyz`) enters via `CS` (`cs0..cs2 -> sl1..sl3` `MOV bst=#3`) | — | Partially Probed (`sr27/sr29` `[V-PROBE]`) | `[OPEN]` / `[V-PROBE]` `[V-HW]` |
+| `sr4,6,10,12,13,15,25,26,31,32,37,51,57,60` | — | No | Meaning not established. Note that `gl_WorkGroupID.xyz` (`51_sr_wgid_xyz`) enters via `CS` (`cs0..cs2 -> sl1..sl3` `MOV bst=#3`), not through an `SR` `[V-PROBE]` `[V-HW]` | — | — | `[OPEN]` |
 
 ### 3.2 Complete 128-Entry Volcanic Special Constant (`SC`) Table (`ISA_C_MAPPING_ARRAY`) `[V-BIN]`
 
@@ -321,7 +332,7 @@ Bank `8` (`sc0..sc127`, 128 × `u32`). Note that unlike Rogue (where `sc0..sc63`
 | `10` | **`NOP`** (`TRIGGER` if `W1[29]=1`) | No-op & multi-dword alignment padding (`min_words=1..4`). With `W1[29]=1` & `BCC=1`: `TRIGGER` (`ConvertTRIGGERToUscasm`). Observed `19` times in `[V-PROBE]`. | `[V-BIN]` `[V-ROUNDTRIP]` `[V-PROBE]` |
 | `11` | **`PHAS`** | Next-phase dispatch (`W1[30]=phase_rate` `0=instance/1=sample`, `W1[22]=end_flag`, `DST=slN`). | `[V-BIN]` |
 | `12` | **`END`** | End of shader program (`0x8000031c` = 1-dword `END` with `w=0, s=0`). Every real `rgx.sh`, embedded, and `84/84` `[V-PROBE]` compute/VS/FS shader ends with `CTRL.END`. | `[V-BIN]` `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
-| `13` | **`WGBARRIER`** | Workgroup execution barrier (`ConvertWGBarrier`, `BCC=0`). | `[V-BIN]` |
+| `13` | **`WGBARRIER`** (`DXT` only) | Workgroup execution barrier (`ConvertWGBarrier`, `BCC=0`). **Rejected on `CXTP-48-1536`**: emit the `AP` barrier instead (Section 3.6). | `[V-BIN]` |
 
 #### 3.3.2 `ISA_CTRL_ENC` (`0x1c`) Complete 32-Bit Word Layouts (`32/32` Bits Accounted Per Word) `[V-BIN]` `[V-ROUNDTRIP]`
 
@@ -334,7 +345,7 @@ Bank `8` (`sc0..sc127`, 128 × `u32`). Note that unlike Rogue (where `sc0..sc63`
   - `[31]` = `EOI`
 - **Word 1 (`W1`, omitted if `W1[30:0]==0 && W2[30:0]==0`)**:
   - `[9:0]`, `[12:11]`, `[17]`, `[19]` = remaining 14 permuted bits of `IMM`
-  - `[10]` = `BCC[0]`, `[15]` = `BCC[2]` (3-bit `BCC ∈ {0..6}`, `7` invalid; `0=uncond/all`, `1=all_exec/active`, `2=any_exec/p0` observed on `139/139` `BR` instructions, `4=LIMM` sentinel; exact full `BCC 3,5,6` predicate senses `[OPEN]` for diff probe)
+  - `[10]` = `BCC[0]`, `[15]` = `BCC[2]` (3-bit `BCC ∈ {0..6}`, `7` invalid; meanings in the table below)
   - `[13]` = `link` (`CALL` return link enable)
   - `[14]` = `DST[0]`, `[16]` = `DST[1]`
   - `[18]` = `fence_set[0]`, `[21:20]` = `fence_set[2:1]`
@@ -351,6 +362,23 @@ Bank `8` (`sc0..sc127`, 128 × `u32`). Note that unlike Rogue (where `sc0..sc63`
   - `[31]` = `EOI`
 - **Word 3 (`W3`, only when `min_words == 4`)**:
   - `[30:0]` = `0` (must be zero), `[31]` = `EOI`
+
+**`BCC` branch conditions** for `BR`/`BA`. Values `1..3` test the execution mask and `4..6` test `p0`:
+
+| `BCC` | Name | Branch taken when | `BR +16` | Prov |
+|---:|---|---|---|---|
+| `0` | `always` | Unconditionally | `8002001c` | `[V-BIN]` |
+| `1` | `any_exec` | Any lane is active | `0002001c 80000400` | `[V-BIN]` |
+| `2` | `none_exec` | No lane is active | `8002101c` | `[V-BIN]` `[V-ROUNDTRIP]` |
+| `3` | `all_exec` | All lanes are active | `0002101c 80000400` | `[INF]` (never emitted) |
+| `4` | `p0_any_true` | `p0` is true in any lane | `0002001c 80008000` | `[V-BIN]` |
+| `5` | `p0_all_false` | `p0` is false in all lanes | `0002001c 80008400` | `[V-BIN]` |
+| `6` | `p0_all_true` | `p0` is true in all lanes | `0002101c 80008000` | `[V-BIN]` |
+
+- **Correction:** earlier revisions had `1` and `2` inverted (`1=all_exec`, `2=any_exec`). To skip a block when no lane is active, use `BCC=2`. `BCC=1` there skips the block whenever a lane *is* active. The `freesilicon/mesa` backend uses this corrected mapping.
+- All `139/139` shipping `BR` instructions use `BCC=2`, consistent with forward skips over a block with no active lanes (Section 4.3).
+- Whether the `p0` tests ignore inactive lanes is `[OPEN]`.
+- On other ops `BCC` is a fixed value, not a branch condition (`BRLT`/`MUTEX`/`TRIGGER` = `1`, `LIMM` = `4` or `1`). `PHAS` and `END` require `BCC=0`.
 
 #### 3.3.3 Exact 32-Bit `IMM` / Branch-Offset Bit Permutation Table `[V-BIN]` `[V-ROUNDTRIP]`
 
@@ -408,6 +436,49 @@ Volcanic encodes both `IDF` (Issue Data Fence) and `MEMBARRIER` as `ISA_DMA` ins
 - `W3[26]` & `W3[27]` = fence/barrier scope flags (`IDF` sets per-pipe flush bits; `MEMBARRIER` selects device/workgroup/subgroup scope pairs).
 - Full `LD`/`ST`/`ATOM` `ISA_DMA` operand layouts are detailed in companion `VOLCANIC-USC-OPCODES.md`.
 
+### 3.6 `ISA_AP` (`CXTP-48-1536` Only, Prefix `0x28` / `0x68`) — Local-Memory Atomics & Workgroup Barrier `[V-BIN]`
+
+`AP` performs a 32-bit atomic on local memory (`CS`, bank `9`) in one instruction. It also provides the `CXTP` workgroup barrier. It does not exist on `DXT-48-1536`.
+
+- **Prefix:** `W0[5:0] = 0x28` (`W0[6]` is an operand bit) | **Length:** `1–2` dwords | **Default:** `W1 = 0x00000084`
+- **Operation:** `dst = cs[lm_addr + lm_index]; cs[lm_addr + lm_index] = op(old, param)`
+
+Bits are listed `b0, b1, ...`:
+
+| Field | Bit Positions | Values |
+|---|---|---|
+| `CC` | `w1[7], w0[30]` | `0..3` (Section 2.3) |
+| `SF` | `w0[16], w0[13], w1[24]` | 3-bit raw value (Section 1.4) |
+| `fence_set` | `w0[20], w0[19], w1[6]` | `0..7` |
+| `fence_wait` | `w0[9], w0[26]` | `0..3` |
+| `dst` (old value) | `w0[24], w1[11], w1[19], w1[20], w1[21], w1[22], w1[23], w0[18], w1[2]` | `TEMP(4): [0..255]`, `VI(5): [256..383]`, `NONE(0): [384]` |
+| `lm_addr` | `w1[3], w1[4], w0[25], w1[8], w0[15], w1[13], w1[12], w1[15], w1[16], w1[17]` | `CS(9): [0..1023]` (fixed bank) |
+| `lm_index` (dynamic offset) | `w0[8], w0[17], w0[22], w1[1], w0[28], w1[10], w1[14], w0[6], w0[10]` | As `dst` |
+| `param` (data) | `w0[23], w1[5], w1[9], w1[25], w1[26], w1[27], w1[28], w0[12], w0[21]` | As `dst` |
+| `reinit` | `w0[7]` | `1` for barriers only |
+| `barrier_mode` | `w1[18], w0[11]` | `0` = atomic, `2` = barrier, `1` = legal but never emitted `[OPEN]` |
+| **`op`** | `w0[14], w0[27], w0[29], w1[0]` | `0..14` (table below) |
+
+| `op` | Name | `op` | Name | `op` | Name |
+|---:|---|---:|---|---:|---|
+| `0` | `add` | `5` | `cmpxchg` | `10` | `and` |
+| `1` | `sub` | `6` | `umin` | `11` | `or` |
+| `2` | `xchg` | `7` | `imin` | `12` | `xor` |
+| `3` | `inc` (no `param`) | `8` | `umax` | `13`, `14` | Legal, never emitted `[OPEN]` |
+| `4` | `dec` (no `param`) | `9` | `imax` | `15` | Invalid |
+
+| Example | Words | Prov |
+|---|---|---|
+| `r7 = add(cs0, r5)` | `01800468 80080a80` | `[V-BIN]` |
+| `r7 = cmpxchg(cs0, r5)` | `21804468 80080a80` | `[V-BIN]` |
+| `r7 = inc(cs0)` | `09205468 80080880` | `[V-BIN]` |
+| Workgroup barrier on counter `cs0` | `88245ce8` | `[V-BIN]` |
+| `add(cs1, vi1)`, no return value, `fence_set=2`, `fence_wait=1` (`28_subgroup_add_128`) | `00ac2668 8000008c` | `[V-PROBE]` `[V-HW]` |
+
+- **Workgroup barrier:** `op=3` (`inc`) with `barrier_mode=2` and `reinit=1` on a local-memory counter. This replaces `CTRL.WGBARRIER` on `CXTP`. It has not yet been captured from a black-box probe: `21_barrier_shared` uses a 128-wide workgroup, which fits in one subgroup, and its binary contains no barrier instruction.
+- **64-bit local-memory atomics** have no `AP` encoding.
+- `AP` with `op=0` also serves 128-wide `subgroupAdd` in compute `[V-PROBE]` `[V-HW]`.
+
 ---
 
 ## 4. Live Binary Round-Trip Verification Proof `[V-ROUNDTRIP]`
@@ -434,7 +505,7 @@ Clean-room Python decoder/encoder (`freeusc_roundtrip.py`) was executed against 
 
 ### 4.3 Annotated Sanitized Decode Excerpt (Real `DXT-48-1536` Shader with Forward `CTRL.BR`) `[V-ROUNDTRIP]`
 
-Excerpt from `rgx.sh.71.2.2448.1212` primary shader `#0530` (`363` dwords, `131` instructions), demonstrating bit-31 framing, multi-word packet boundaries, `CTRL.BR` 32-bit `IMM` unscrambling landing strictly on instruction `@360` (`+336` dwords from `@24`), inline wait fences, and `CTRL.END`:
+Excerpt from `rgx.sh.71.2.2448.1212` primary shader `#0530` (`363` dwords, `131` instructions), demonstrating bit-31 framing, multi-word packet boundaries, a `BCC=2` (`none_exec`) `CTRL.BR` whose 32-bit `IMM` unscrambles to a landing strictly on instruction `@360` (`+336` dwords from `@24`), inline wait fences, and `CTRL.END`:
 
 ```text
   @00: [4301e1e0 d091a13a         ]  INT     (2w, bit31 set on W1)
@@ -463,10 +534,10 @@ Excerpt from `rgx.sh.71.2.2448.1212` primary shader `#0530` (`363` dwords, `131`
    - Set `w[len - 1] |= 0x80000000u`.
    - Pad aligned labels using `CTRL.NOP` (`0x0000029c`, `min_words = min(rem, 4)`).
 2. **Canonical Bank Tables (`pco_isa_volcanic.py`)**: Define `VOLCANIC_BANK` (`0..15`) and codegen per-operand `encode_slot(bank, off)` / `decode_slot(raw)` helpers directly from the Section 2.2 tables.
-3. **Fence Allocation**: Replace Rogue `WDF` insertion pass with inline `(fence_wait, fence_set, sf)` tagging on every instruction; emit `ISA_DMA` `IDF`/`MEMBARRIER` for memory/cache ordering and `CTRL.WGBARRIER` (`op=13`) for workgroup barriers.
+3. **Fence Allocation**: Replace Rogue `WDF` insertion pass with inline `(fence_wait, fence_set, sf)` tagging on every instruction; emit `ISA_DMA` `IDF`/`MEMBARRIER` for memory/cache ordering and `CTRL.WGBARRIER` (`op=13`) on `DXT` or the `AP` barrier (Section 3.6) on `CXTP` for workgroup barriers.
 4. **Remaining `[OPEN]` Items for On-Device `tools/freeusc/volcanic_bitdiff.py` Sweep**:
-   - Confirm exact predicate semantics of `ISA_CTRL.BCC` values `3, 5, 6` and `ISA_CTRL.OP=8` via `probes/spirv/` differential compilation on Pixel 10 (`DXT-48-1536`) / Pixel 11 (`CXTP-48-1536 MC1`).
-   - Confirm any unreferenced `SR` indices (`sr4,6,10,12,13,15,25..32,37,51,57,60`) via compute/fragment built-in probes (`gl_SampleID`, `gl_SubgroupSize`, `gl_NumWorkGroups`).
+   - Confirm `ISA_CTRL.BCC=3` (`all_exec` `[INF]`), the `AP` workgroup barrier, `AP` ops `13`/`14`, and `ISA_CTRL.OP=8` via `probes/spirv/` differential compilation on Pixel 10 (`DXT-48-1536`) / Pixel 11 (`CXTP-48-1536 MC1`).
+   - Confirm any unreferenced `SR` indices (`sr4,6,10,12,13,15,25,26,31,32,37,51,57,60`) via compute/fragment built-in probes (`gl_SampleID`, `gl_SubgroupSize`, `gl_NumWorkGroups`).
    - Run full `COND` (`0x1e`) live-binary round-trip on divergent-branch SPIR-V probes captured via `VK_KHR_pipeline_binary` (since stock `rgx.sh` shaders were branch-light and emitted zero `COND` packets). *(Update: `COND` `CNDST`/`CNDLT`/`CNDEND` (`9` insts) now observed and verified `[V-PROBE]` `[V-HW]` via `19_if_else_branch`, `20_loop_4`, `51_sr_wgid_xyz`, `g08_fs_discard_atst`.)*
 
 ---
@@ -477,6 +548,6 @@ All Mesa-emitted core ISA mechanisms verified independently against stock `Power
 
 - **Clean decode coverage**: `56 / 56` compute probes (`55` paired-twin diffs) + `14 / 14` VS/FS graphics pairs (`28` shader streams, `0` decode errors, every binary extracted cleanly at `@+48` inside `VK_KHR_pipeline_binary`).
 - **`ISA_CTRL` & `ISA_COND` (`[V-PROBE]` / `[V-HW]`)**: `CTRL` `END` (`84`), `NOP` (`19`), `OLCHK` (`16`), `BR` (`12`, valid target landings in `19_if_else_branch`, `20_loop_4`, `27_subgroup_ballot_128`, `51_sr_wgid_xyz`); `COND` `CNDST` (`5`), `CNDLT` (`1`), `CNDEND` (`3`).
-- **`AP` Subfamily Extension (`0x28`/`0x68`) (`[V-PROBE]` / `[V-HW]`)**: `2` instances emitted in `28_subgroup_add_128` (`128`-wide `subgroupAdd`), bit-exact on hardware (`hw_compute_subgroup_128`).
+- **`AP` Subfamily Extension (`0x28`/`0x68`) (`[V-PROBE]` / `[V-HW]`)**: `2` instances emitted, one each in `28_subgroup_add_128` and `33_subgroup_add_alt_128` (`128`-wide `subgroupAdd`), bit-exact on hardware (`hw_compute_subgroup_128`).
 - **`SR` & `CS` Inputs (`[V-PROBE]` / `[V-HW]`)**: `sr8` (`FACE_ORIENT`, `g10_fs_builtins`), `sr14` (`inst_num` `0..127`, `15` occurrences), `sr27`/`sr29` (`gl_FragCoord.xy` on `26.1` `CXTP-48-1536` in `g10_fs_builtins`), and `cs0..cs2 -> sl1..sl3` (`WorkGroupID.xyz`, `51_sr_wgid_xyz`), all verified on hardware.
 - **Full evidence report**: See [`proof/kodiak-blackbox-verification/PROOF.md`](../../proof/kodiak-blackbox-verification/PROOF.md).

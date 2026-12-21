@@ -28,6 +28,7 @@ from .freeusc_isa import (
     Af32Op,
     AtomOp,
     Bank,
+    BranchCond,
     CC,
     CondOp,
     CtrlOp,
@@ -109,11 +110,13 @@ def volcanic_af32_fsqrt_u32(bits: int) -> int:
     return _f32_to_u32(math.sqrt(val))
 
 
-# IEEE comparisons: only NEQ is true for an unordered pair.
+# IEEE comparisons: NEQ and the two *_UNORD codes are true for an unordered pair.
 _FOP_COMPARE = {
     FopTest.NEQ: operator.ne, FopTest.EQ: operator.eq,
     FopTest.GT: operator.gt, FopTest.GTE: operator.ge,
     FopTest.LTE: operator.le, FopTest.LT: operator.lt,
+    FopTest.LT_UNORD: lambda a, b: not a >= b,
+    FopTest.GTE_UNORD: lambda a, b: not a < b,
 }
 
 
@@ -857,15 +860,21 @@ def simulate_words(
                         cnt = (state.slot[dst_sl] - 1) & U32_MASK
                         state.slot[dst_sl] = cnt
                         take = cnt != 0
-                    elif bcc == 0:
+                    elif bcc == BranchCond.ALWAYS:
                         take = True
-                    elif bcc == 1:
-                        # ALLINST (PCO_BRANCH_CND_ALLINST): branch if NO instances are active (all emc > 0)
+                    elif bcc == BranchCond.ANY_EXEC:
+                        take = any(e == 0 for e in state.emc)
+                    elif bcc == BranchCond.NONE_EXEC:
                         take = all(e > 0 for e in state.emc)
-                    elif bcc == 2:
-                        # ANYINST / p0: branch if any active lane has p0 != 0 (or any lane active)
-                        take = any(state.emc[l] == 0 and state.pred[0][l] != 0 for l in range(state.num_lanes))
+                    elif bcc in (BranchCond.P0_ANY_TRUE, BranchCond.P0_ALL_FALSE, BranchCond.P0_ALL_TRUE):
+                        # Model assumption: masked-off lanes do not take part in the p0 test.
+                        p0 = [state.pred[0][l] != 0 for l in range(state.num_lanes) if state.emc[l] == 0]
+                        if bcc == BranchCond.P0_ALL_TRUE:
+                            take = all(p0)
+                        else:
+                            take = any(p0) == (bcc == BranchCond.P0_ANY_TRUE)
                     else:
+                        # ALL_EXEC (3) is only inferred, so fail closed.
                         raise ValueError(f"Unsupported CTRL branch BCC={bcc} at @{inst.pc}")
                     if take:
                         if f["link"]:
@@ -1082,9 +1091,7 @@ def simulate_words(
                     elif op in (FopOp.FCOMP, FopOp.FMOVC):
                         # ftst_*: src1 is sc0, not the right-hand operand.
                         tst = FopTest(f["tst_type"])
-                        if tst in (FopTest.FMIN, FopTest.FMAX):
-                            if op != FopOp.FMOVC:
-                                raise ValueError(f"No predicate model for FCOMP.{tst.name} at @{inst.pc}")
+                        if op == FopOp.FMOVC and f["cmp_mode"] == 1 and tst in (FopTest.FMIN, FopTest.FMAX):
                             # Model minNum/maxNum for one NaN.
                             select = min if tst == FopTest.FMIN else max
                             res_f = v2 if math.isnan(v0) else select(v0, v2)

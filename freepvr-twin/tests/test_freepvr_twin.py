@@ -415,9 +415,9 @@ class TestFreeUSCSim(unittest.TestCase):
         self.assertIn("even alignment", v_bad["fault_reason"])
 
     def test_fop_test_wire_codes(self) -> None:
-        # #29 FCOMP words, with the two min/max selectors inserted to
+        # #29 FCOMP words, with the two unordered selectors inserted to
         # independently check the scattered w1 bits for all eight codes.
-        names = ("NEQ", "EQ", "FMIN", "FMAX", "GT", "GTE", "LTE", "LT")
+        names = ("NEQ", "EQ", "LT_UNORD", "GTE_UNORD", "GT", "GTE", "LTE", "LT")
         high = (0x4028, 0x4128, 0x4038, 0x4138, 0x4228, 0x4328, 0x4238, 0x4338)
         for code, name in enumerate(names):
             with self.subTest(code=code):
