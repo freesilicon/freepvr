@@ -63,13 +63,18 @@ from .freeusc_isa import (
 from .freeusc_sim import GlobalMemory, SUBGROUP_SIZE, VolcanicUSCState, evaluate_compute_shader
 
 # ---------------------------------------------------------------------------
-# Mesa pco Stage G3B Volcanic Compute Binaries (exact hex dwords)
+# Mesa pco Stage G3B Volcanic Compute Binaries
+#
+# The dwords are as emitted, except for the skip branch at @17. Stage G3B
+# encoded "skip the body when no lane is active" as BCC=1, which is any_exec
+# and would skip the body whenever a lane IS active. Both fixtures carry the
+# corrected BCC=2 (none_exec) in that one instruction (same length and target).
 # ---------------------------------------------------------------------------
 
 MESA_STAGE_G3B_IADD_SG_WORDS: Tuple[int, ...] = (
     0x0000019C, 0x00008080, 0x80000003, 0x11124020, 0x01800019, 0x840A0A98, 0x02B04790, 0x00804009,
     0x840B0A99, 0x0001FE06, 0x78040808, 0xC100000F, 0x8020001E, 0x10304230, 0x04804009, 0x840A0A98,
-    0x8021005E, 0x0006401C, 0x80000400, 0xC003804A, 0x0000019C, 0x00008080, 0x80000003, 0x52104000,
+    0x8021005E, 0x0006501C, 0x80000000, 0xC003804A, 0x0000019C, 0x00008080, 0x80000003, 0x52104000,
     0x01800129, 0x840A0A98, 0x10084120, 0x01800209, 0x840A0A98, 0x1810C1C0, 0x01800049, 0x840A0A98,
     0x0155FE36, 0x50040810, 0x4000300A, 0x8184031A, 0x1010C100, 0x01800209, 0x840A0A98, 0x1219C060,
     0x01C08329, 0x840A0A98, 0x00104060, 0x01A00009, 0x840A0A98, 0x0010C310, 0x01A00849, 0x840A0A98,
@@ -81,7 +86,7 @@ MESA_STAGE_G3B_IADD_SG_WORDS: Tuple[int, ...] = (
 MESA_STAGE_G3B_FMA32_WORDS: Tuple[int, ...] = (
     0x0000019C, 0x00008080, 0x80000003, 0x11124020, 0x01800019, 0x840A0A98, 0x02B04790, 0x00804009,
     0x840B0A99, 0x0001FE06, 0x78040808, 0xC100000F, 0x8020001E, 0x10304230, 0x04804009, 0x840A0A98,
-    0x8021005E, 0x1001201C, 0x80000400, 0xC003804A, 0x0000019C, 0x00008080, 0x80000003, 0x52104000,
+    0x8021005E, 0x1001301C, 0x80000000, 0xC003804A, 0x0000019C, 0x00008080, 0x80000003, 0x52104000,
     0x01800129, 0x840A0A98, 0x10004120, 0x01800009, 0x840A0A98, 0x1210C020, 0x01C08129, 0x840A0A98,
     0x00184060, 0x01800009, 0x840A0A98, 0x00104310, 0x01A00809, 0x840A0A98, 0x13224390, 0x00804009,
     0x840A0A98, 0x0001FE46, 0x7804097C, 0xC000000F, 0x5010C160, 0x01800229, 0x840A0A98, 0x111A40A0,

@@ -12,6 +12,7 @@
 | `[V-ROUNDTRIP]` | Cross-checked against `1,378` shipping `DXT-48-1536` (`71.2.2448.1212`) shader binaries (`30,495` decoded instructions, `0` invalid opcodes). |
 | `[V-PROBE]` | Independently observed and isolated via public Khronos Vulkan black-box differential GLSL/SPIR-V probes (`VK_KHR_pipeline_binary`) on stock Pixel 11 `CXTP-48-1536 MC1` (`26.1@6967606`, `proof/kodiak-blackbox-verification/PROOF.md`). |
 | `[V-HW]` | Verified by live GPU execution (`vkQueueSubmit`) and host readback (`18 PASS / 0 FAIL / 0 SKIP`, `probes/vk_blackbox_verify.c`). |
+| `[INF]` | Inferred from verified facts, not directly observed. Treat as unverified until probed. |
 | `[OPEN]` | Exact bit positions and legal value ranges are known `[V-BIN]`, while specific semantic sub-enum labels await live compiler bitdiff confirmation (non-blocking for Phase 4 minimal compute/graphics). |
 
 ## Gap Closure Scorecard
@@ -91,10 +92,10 @@
 | `0` | `0x0` (`0000`) | `fmad` / `fma` | `dst0 = src0 * src1 + src2` (F32 or F16x2) | `356` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
 | `1` | `0x1` (`0001`) | `fmul` | `dst0 = src0 * src1` (also `IR 0x0a`/`0x20`) | `582` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
 | `2` | `0x2` (`0010`) | `fadd` | `dst0 = src0 + src1` (also `IR 0x1e`; sub via `src1.neg`) | `880` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
-| `3` | `0x3` (`0011`) | `fdsx_fine` / `fop3` | Inline FOP from `IR 0x4c` (`DSX_FINE` / coarse-fine derivative; `4` emitted by `dFdx` in `g04_fs_derivatives`) | `0` | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
-| `4` | `0x8` (`1000`) | `fdsy_fine` / `fop4` | Inline FOP from `IR 0x4d` (`DSY_FINE`; `4` emitted by `dFdy` in `g04_fs_derivatives`) | `0` | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
-| `5` | `0x9` (`1001`) | `fop5` | Inline FOP from `IR 0x4e` (`3` observed in `27_subgroup_ballot_128` / `32_subgroup_ballot_alt_128`) | `0` | `[V-BIN]` `[V-PROBE]` `[OPEN]` |
-| `6` | `0xa` (`1010`) | `fop6` | Inline FOP from `IR 0x4f` (`2` observed in `27_subgroup_ballot_128` / `32_subgroup_ballot_alt_128`) | `0` | `[V-BIN]` `[V-PROBE]` `[OPEN]` |
+| `3` | `0x3` (`0011`) | `fdsx` (`fdsx_fine`) | Fine X derivative within the quad (`IR 0x4c`; `4` emitted by `dFdx` in `g04_fs_derivatives`). Sign convention `[OPEN]` | `0` | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
+| `4` | `0x8` (`1000`) | `fdsy` (`fdsy_fine`) | Fine Y derivative within the quad (`IR 0x4d`; `4` emitted by `dFdy` in `g04_fs_derivatives`). Sign convention `[OPEN]` | `0` | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
+| `5` | `0x9` (`1001`) | `swapx` | `dst0` = `src0` from the horizontal quad neighbour (`IR 0x4e`). `subgroupShuffleXor(x, 1)` compiles to one `op=5` in `31_subgroup_shuffle_xor_128`; also used in `27`/`32_subgroup_ballot*` | `0` | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
+| `6` | `0xa` (`1010`) | `swapy` | `dst0` = `src0` from the vertical quad neighbour (`IR 0x4f`; one each in `27_subgroup_ballot_128` / `32_subgroup_ballot_alt_128`) | `0` | `[V-BIN]` `[V-PROBE]` |
 | `7` | `0xb` (`1011`) | `fmovc_pred` | Predicated select | `184` | `[V-PROBE]` `[V-HW]` |
 | `8` | `0x4` (`0100`) | `fmov` / `fbyp` / `fsat01` / `fpck_f16` | `dst0 = mod(src0)` (also `MOVPRED`, `FSAT01` with `sat=1`, maskable F16 pack, and `SLOT` cross-lane writes!) | `6,803` | `[V-ROUNDTRIP]` `[V-PROBE]` `[V-HW]` |
 | `9` | `0x5` (`0101`) | `fcomp` / `ftst` | `p0 = src0 OP src2` (`src1=sc0`) | `168` | `[V-PROBE]` |
@@ -102,12 +103,44 @@
 | `11` | `0x7` (`0111`) | `ffrc` / `fround` | Fractional / floor / round (`IR 0x22`, `FOP_OP=5`) | `48` | `[V-ROUNDTRIP]` |
 
 **Canonical `tst_type`** (thanks to @meldrum11, [#29](https://github.com/freesilicon/freepvr/issues/29)):
-`0=NEQ (!=)`, `1=EQ (==)`, `2=FMIN`, `3=FMAX`, `4=GT (>)`, `5=GTE (>=)`, `6=LTE (<=)`, `7=LT (<)`.
+
+| `tst_type` | Test (`src0 OP src2`) | If either input is NaN | `FMOVC` with `cmp_mode=1` | Test Prov |
+|---:|---|---|---|---|
+| `0` | `!=` | true | — | `[V-PROBE]` `[V-HW]` |
+| `1` | `==` | false | — | `[V-PROBE]` `[V-HW]` |
+| `2` | `<` **unordered** | **true** | selects the minimum `[V-PROBE]` `[V-HW]` | `[V-BIN]` |
+| `3` | `>=` **unordered** | **true** | selects the maximum `[V-PROBE]` `[V-HW]` | `[V-BIN]` |
+| `4` | `>` | false | — | `[V-PROBE]` `[V-HW]` |
+| `5` | `>=` | false | — | `[V-PROBE]` `[V-HW]` |
+| `6` | `<=` | false | — | `[V-PROBE]` `[V-HW]` |
+| `7` | `<` | false | — | `[V-PROBE]` `[V-HW]` |
+
+Codes `2` and `3` are the NaN-preserving negations of `>=` and `<`: `!(x >= c)` is `2` and `!(x < c)` is `3`.
+They are not standalone ordered/unordered tests. Their NaN result is `[INF]` from that use and still
+needs an on-device probe.
+
 Apply the wire permutation **once**. For example, EQ is raw `2` (`w1[16]`), not raw `1`.
 The six predicate comparisons in #29 use `FCOMP`. The `ftst_*` compute probes on CXTP use
 `FMOVC` with `src0, sc0, src2`: `cmp_mode=2` returns `1.0`/`0.0`, while `cmp_mode=1`
-selects the minimum or maximum (codes 2/3, not ordered/unordered predicates).
+with code `2` or `3` selects the minimum or maximum.
 See [per-selector evidence](../../proof/volcanic-provenance/provenance_manifest.json) `[V-PROBE]` `[V-HW]`.
+
+**Quad ops (`op=3..6`)** accept only `F32` or `F16X2` for `dst0_fmt` and `src0_fmt` `[V-BIN]`. Coarse derivatives
+have no opcode of their own. The compiler builds coarse X from `t0 = fdsx(s)`, `t1 = swapy(t0)`, then selects `t0` when
+`(sr14 & 2) == 0` and `t1` otherwise. Coarse Y uses `fdsy`, `swapx` and `sr14 & 1`.
+
+**`fmad` two-way dot product (`F16X2 · F16X2 -> F32`)**: with both multiplicands `F16X2` and an `F32` destination and
+accumulator, one `fmad` computes `dst0 = src0.lo * src1.lo + src0.hi * src1.hi + src2`. The encoding is `[V-BIN]`; the
+dot-product meaning is `[INF]` from how the compiler tiles a 4-term product, and still needs an on-device probe.
+
+| Operation | `dst0,src0,src1,src2` fmt | Words |
+|---|---|---|
+| `i0.f32 = r16.lo * r8.lo + r0.f32` | `2,0,0,2` | `24048129 80400908` |
+| `i0.f16x2 = r16.lo * r8.x2 + r0.x2` | `3,0,3,3` | `24048529 00400908 80018500` |
+| `i0.f32 = dot2(r16.x2, r8.x2) + r0.f32` | `2,3,3,2` | `24048729 00400908 80030400` |
+
+This is the per-lane building block for FP16 matrix multiply. `CXTP-48-1536` has no matrix/MMA instruction family: none of
+its 16 encoder families is one, and the compiler expands matrix work into ordinary `FOP` or `DOT8` instructions `[V-BIN]`.
 
 #### `ISA_FOP` Operand Bitmaps (`[V-BIN]`)
 | Slot | Width | Bit Layout (`reg_bits` = `b0..bK`; `hi_bits`) | Bank Offsets (`bank: (hi, lo)`) |
@@ -145,10 +178,10 @@ See [per-selector evidence](../../proof/volcanic-provenance/provenance_manifest.
 | `1` | `0x2` | `frsq` | `IR 65 (0x41)` (`RSQRT`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 | `2` | `0x4` | `fsqrt` | GLSL `sqrt(x)` | `[V-PROBE]` `[V-HW]` |
 | `3` | `0x6` | `flog` (`log2`) | `IR 66 (0x42)` (`LOG`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
-| `4` | `0x8` | `af32_op4` (`flog_neg`?) | `IR 67 (0x43)` | `[V-BIN]` `[OPEN]` |
+| `4` | `0x8` | `flog2_hp` (high-precision `log2`) | `IR 67 (0x43)` | `[V-BIN]` |
 | `5` | `0xa` | `fexp` (`exp2`) | `IR 68 (0x44)` (`EXP`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
-| `6` | `0xc` | `af32_op6` | `IR 70 (0x46)` | `[V-BIN]` `[OPEN]` |
-| `7` | `0xe` | `af32_op7` | `IR 71 (0x47)` | `[V-BIN]` `[OPEN]` |
+| `6` | `0xc` | `fgcmp` (gamma compress; exact curve `[OPEN]`) | `IR 70 (0x46)` | `[V-BIN]` |
+| `7` | `0xe` | `fgexp` (gamma expand; exact curve `[OPEN]`) | `IR 71 (0x47)` | `[V-BIN]` |
 | `8` | `0x1` | `fsin` (fast / reduced range) | `IR 72 (0x48)` (`SIN`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
 | `9` | `0x3` | `fsin_hp` (high precision) | `IR 72 (0x48)` (`SIN`, high-prec) | `[V-BIN]` |
 | `10` | `0x5` | `fcos` (fast / reduced range) | `IR 73 (0x49)` (`COS`) | `[V-BIN]` `[V-PROBE]` `[V-HW]` |
@@ -425,7 +458,10 @@ Verified 100% from `GetAtomicOperation` + `ConvertATOMToUseasm` lookup table `0x
 | `10` | `0xa` | `atomic_xor` | `4` | `8` | Bitwise XOR |
 
 - **Cache Mode Matrix (`+0x74 = W3[26]`, `+0x78 = W3[27]`):** `(0,0)` = **Cached** (normal); `(1,0)` = **Bypass**; `(0,1)` = **Coherent**; `(1,1)` = **Bypass + Coherent (Uncached)**.
-- **Local / Common-Store Atomics:** Hardware `ISA_DMA` atomics target global memory (`40/64-bit` address). Workgroup shared/local memory (`CS` bank 9) atomics are lowered by the compiler (`EmitRegisterAtomic`, `IR 0x106`) to a `CTRL.MUTEX` lock + `CS` read-modify-write + unlock sequence (and floating-point `FADD`/`FSUB` atomics lower to CAS loops).
+- **Local / Common-Store Atomics:** Hardware `ISA_DMA` atomics target global memory (`40/64-bit` address). Workgroup shared/local memory (`CS` bank 9) atomics differ by core `[V-BIN]`:
+  - **`CXTP-48-1536`**: each 32-bit atomic is a single `ISA_AP` instruction (`VOLCANIC-USC-ISA-MAP.md` Section 3.6). Do not use the `MUTEX` sequence for these. 64-bit atomics have no `AP` encoding.
+  - **`DXT-48-1536`**: no `AP` family. The compiler emits a `CTRL.MUTEX` lock + `CS` read-modify-write + unlock sequence.
+  - Floating-point `FADD`/`FSUB` atomics lower to CAS loops.
 
 #### 40-Bit / 64-Bit Global Addressing (BDA & SSBOs) `[V-BIN]` `[V-ROUNDTRIP]`
 - **Address Register Pair (`ADDR_BASE`, `+0x34/+0x38`, `w1[19:10]`):** Holds the base register of a **64-bit little-endian virtual address pair `(reg_lo, reg_lo + 1)`** (Volcanic hardware uses 40-bit physical/device virtual addresses zero-extended in 64-bit pairs).
@@ -565,8 +601,8 @@ Verified 100% from `GetAtomicOperation` + `ConvertATOMToUseasm` lookup table `0x
 Volcanic removes Rogue's `sr32..35` / `sr164..167` pixel output special registers and `EMITPIX`, replacing them with dedicated **Pixel State Buffer (`POUT` bank 3, `pout0..31`)** read/write instructions.
 
 #### `ISA_PSB_WR` (`type = 9`, `W0[5:0] = 0x2a`, 1–3 dwords)
-- **Default Words:** `W1 = 0x10000000`, `W2 = 0x00000000` (`1,426` of `1,502` `PSB_WR` insts in `rgx.sh` are **1 dword**!)
-- **Base Form:** `W0=0x0000002a, W1=0x10000000, W2=0x80000000`
+- **Default Words (for elision):** `W1 = 0x00010030`, `W2 = 0x00001008`, as in `VOLCANIC-USC-ISA-MAP.md` Section 1.2 (`1,426` of `1,502` `PSB_WR` insts in `rgx.sh` are **1 dword**!)
+- **Base All-Zero-Init Form (not the elision defaults):** `W0=0x0000002a, W1=0x10000000, W2=0x80000000`
 - **Header:** `CC=w0[8],w1[23]`, `SF=w0[7],w1[28]` (`0->2,1->1,2->0`; `+0x0c`: `w0[7]`), `fence_set=b0->w0[12],b1->w0[11],b2->w0[22]`, `fence_wait=b0->w0[10],b1->w0[16]`.
 - **Mode & Blend Control Fields:**
   - `wr_mode` (`+0x18`, `w0[14], w1[24]`, `0..3`): `0 = blended PSB_WR` (`[3032286a 80010032]` observed in `s09_blend_alpha` `[V-PROBE]`), `1 = direct POUTWRITE` (`ConvertPOUTWRITEToUscasm`; `15` direct writes across `pout0`/`pout1` in `g00..g12`, `0x8012686a` vs `s11_fmt_rgba16f` `0x80126a6a` flipping `fmt_src1` bit `w0[9]`, verified live in `hw_gfx_pbe_formats_mrt_blend_subpass` `[V-HW]`).
@@ -694,8 +730,8 @@ All **`1,378`** shipping `DXT-48-1536` primary & secondary shaders (**`30,495`**
   5. Terminate with `ISA_CTRL` (`OP = END`).
 
 ### 6.3 Narrow `[OPEN]` Items (Non-Blocking for Phase 4; Ready for `tools/freeusc/volcanic_bitdiff.py`)
-1. `ISA_FOP` rare inline slots `op = 3, 4, 5, 6` (derivative/coarse-fine exact polarity).
-2. `ISA_AF32` auxiliary slots `op = 4, 6, 7`.
+1. `ISA_FOP` `fdsx`/`fdsy` sign convention, `fmad` two-way dot-product confirmation, and `tst_type` `2`/`3` NaN results.
+2. `ISA_AF32` `fgcmp`/`fgexp` (`op = 6, 7`) exact gamma curve.
 3. `ISA_INT` unused opcode slots `op = 9, 10` (0 occurrences in `rgx.sh`).
 4. `ISA_BIT` `cnt_op` (`+0x70`) 1:1 label order across `0..3` (`CBS`/`FTB`/`CTZ`/`POPCNT` permutation from `0x2ed88 = [3, 2, 0, 1]`).
 5. `ISA_SMP` 10 boolean control flags (`+0x64..+0x6d`) exact 1:1 semantic name per bit (`proj`/`fcnorm`/`nn`/`pplod`/`tao`/`soo`/`sno`/`wrt`/`array`/`intcoords`).

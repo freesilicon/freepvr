@@ -38,6 +38,7 @@ class VolcanicArchProfile:
     supports_native_2b_dma_ld: bool = True
     supports_f16x2_paired_mma: bool = True
     supports_s8888_mov_unpack: bool = True
+    supports_ctrl_wgbarrier: bool = True
     prefer_fp16_over_int8_dot: bool = False
     gpu_gflops: float | None = None
     gpu_gops_int8_dot4x8: float | None = None
@@ -51,7 +52,7 @@ class VolcanicArchProfile:
 
 _PROFILES = {
     "dxt": VolcanicArchProfile("dxt-48-1536"),
-    "cxtp": VolcanicArchProfile("cxtp-48-1536", prefer_fp16_over_int8_dot=True),
+    "cxtp": VolcanicArchProfile("cxtp-48-1536", supports_ctrl_wgbarrier=False, prefer_fp16_over_int8_dot=True),
 }
 _PROFILES.update({profile.name: profile for profile in tuple(_PROFILES.values())})
 _MEASUREMENTS = ("gpu_gflops", "gpu_gops_int8_dot4x8", "mem_bw_gbps", "eff_bw_ratio", "gpu_watts")
@@ -424,6 +425,8 @@ def audit_volcanic_stream(
 
         if profile.forbid_ctrl_fw3 and family in ("CTRL", "CTRL_BP") and fw == 3:
             fault("USC_CTRL_FW3_FORBIDDEN", "CTRL fence_wait=3 is forbidden", inst.pc)
+        if not profile.supports_ctrl_wgbarrier and family == "CTRL" and op == CtrlOp.WGBARRIER:
+            fault("USC_CTRL_WGBARRIER_UNSUPPORTED", f"CTRL.WGBARRIER is rejected on {profile.name}; use the AP barrier", inst.pc)
         self_wait = check_usc_self_wait(inst)
         if self_wait is not None:
             fault(self_wait[0], self_wait[1], inst.pc)

@@ -99,7 +99,37 @@ class CtrlOp(IntEnum):
     NOP = 10
     PHAS = 11
     END = 12
-    WGBARRIER = 13
+    WGBARRIER = 13  # rejected on CXTP-48-1536: use encode_ap(..., barrier=True)
+
+
+class BranchCond(IntEnum):
+    """CTRL.BR / CTRL.BA `BCC` branch-taken conditions."""
+
+    ALWAYS = 0
+    ANY_EXEC = 1
+    NONE_EXEC = 2
+    ALL_EXEC = 3  # inferred from the encoding pattern; never seen emitted
+    P0_ANY_TRUE = 4
+    P0_ALL_FALSE = 5
+    P0_ALL_TRUE = 6
+
+
+class ApOp(IntEnum):
+    """AP (0x28/0x68) 32-bit local-memory atomics; 13/14 are legal but unnamed."""
+
+    ADD = 0
+    SUB = 1
+    XCHG = 2
+    INC = 3
+    DEC = 4
+    CMPXCHG = 5
+    UMIN = 6
+    IMIN = 7
+    UMAX = 8
+    IMAX = 9
+    AND = 10
+    OR = 11
+    XOR = 12
 
 
 class CondOp(IntEnum):
@@ -117,8 +147,8 @@ class FopOp(IntEnum):
     FADD = 2
     FDSX_FINE = 3
     FDSY_FINE = 4
-    FOP5 = 5
-    FOP6 = 6
+    SWAPX = 5  # value from the horizontal quad neighbour
+    SWAPY = 6  # value from the vertical quad neighbour
     FMOVC_PRED = 7
     FMOV = 8
     FCOMP = 9
@@ -127,16 +157,25 @@ class FopOp(IntEnum):
 
 
 class FopTest(IntEnum):
-    """Canonical selectors, before the FOP_TST_SWAP wire permutation."""
+    """Canonical selectors, before the FOP_TST_SWAP wire permutation.
+
+    Codes 2/3 are the unordered `<` / `>=` compares; FMOVC with cmp_mode=1
+    uses the same two codes to select the minimum / maximum operand.
+    """
 
     NEQ = 0
     EQ = 1
     FMIN = 2
+    LT_UNORD = 2
     FMAX = 3
+    GTE_UNORD = 3
     GT = 4
     GTE = 5
     LTE = 6
     LT = 7
+
+
+FOP_COMPARE_NAMES = {FopTest.LT_UNORD: "LT_UNORD", FopTest.GTE_UNORD: "GTE_UNORD"}
 
 
 class FopFmt(IntEnum):
@@ -151,10 +190,10 @@ class Af32Op(IntEnum):
     FRSQ = 1
     FSQRT = 2
     FLOG = 3
-    OP4 = 4
+    FLOG_HP = 4
     FEXP = 5
-    OP6 = 6
-    OP7 = 7
+    FGCMP = 6  # gamma compress
+    FGEXP = 7  # gamma expand
     FSIN = 8
     FSIN_HP = 9
     FCOS = 10
@@ -833,7 +872,15 @@ AP_FSET_BITS = ((0, 20), (0, 19), (1, 6))
 AP_FWAIT_BITS = ((0, 9), (0, 26))
 AP_LM_BITS = ((1, 3), (1, 4), (0, 25), (1, 8), (0, 15), (1, 13), (1, 12), (1, 15), (1, 16), (1, 17))
 AP_BM_BITS = ((1, 18), (0, 11))
-AP_OP_BITS = ((0, 14), (0, 27), (0, 29))
+AP_OP_BITS = ((0, 14), (0, 27), (0, 29), (1, 0))
+AP_REG_RANGES: SlotRanges = (
+    (Bank.TEMP, 0x000, 255),
+    (Bank.VI, 0x100, 127),
+    (Bank.NONE, 0x180, 0),
+)
+AP_DST_BITS = ((0, 24), (1, 11), (1, 19), (1, 20), (1, 21), (1, 22), (1, 23), (0, 18), (1, 2))
+AP_INDEX_BITS = ((0, 8), (0, 17), (0, 22), (1, 1), (0, 28), (1, 10), (1, 14), (0, 6), (0, 10))
+AP_PARAM_BITS = ((0, 23), (1, 5), (1, 9), (1, 25), (1, 26), (1, 27), (1, 28), (0, 12), (0, 21))
 
 
 @dataclass
@@ -875,7 +922,11 @@ class DecodedInst:
                 f"s0={f['src0']} s1={f['src1']} s2={f['src2']} cc={CC(f['cc']).name}"
             )
         if fam == "FOP":
-            test = f".{FopTest(f['tst_type']).name}" if f['op'] in (FopOp.FCOMP, FopOp.FMOVC) else ""
+            test = ""
+            if f["op"] in (FopOp.FCOMP, FopOp.FMOVC):
+                tst = FopTest(f["tst_type"])
+                minmax = f["op"] == FopOp.FMOVC and f["cmp_mode"] == 1
+                test = "." + (tst.name if minmax else FOP_COMPARE_NAMES.get(tst, tst.name))
             return (
                 f"FOP.{FopOp(f['op']).name}{test} d0={f['dst0']} s0={f['src0']} s1={f['src1']} "
                 f"s2={f['src2']} cc={CC(f['cc']).name} fw={f['fence_wait']}"
@@ -924,7 +975,10 @@ class DecodedInst:
         if fam == "PSB_RD":
             return f"PSB_RD pout={f['pout']} d={f['dst']} cc={CC(f['cc']).name}"
         if fam == "AP":
-            return f"AP op={f['op']} lm={f['lm_off']} bm={f['barrier_mode']} cc={CC(f['cc']).name}"
+            return (
+                f"AP op={f['op']} lm={f['lm_off']} bm={f['barrier_mode']} cc={CC(f['cc']).name} "
+                f"d={f['dst']} idx={f['lm_index']} p={f['param']}"
+            )
         return f"{fam} ({self.length}w)"
 
 
@@ -1439,6 +1493,14 @@ def _decode_family(fam: str, w: List[int], pc: int, length: int) -> Dict[str, ob
 
     if fam == "AP":
         sf_raw = _vget(w, AP_SF_BITS)
+        op = _vget(w, AP_OP_BITS)
+        if op > 14:
+            raise ValueError(f"invalid AP op={op}")
+        dst = _slot_decode(AP_REG_RANGES, _vget(w, AP_DST_BITS))
+        lm_index = _slot_decode(AP_REG_RANGES, _vget(w, AP_INDEX_BITS))
+        param = _slot_decode(AP_REG_RANGES, _vget(w, AP_PARAM_BITS))
+        if None in (dst, lm_index, param):
+            raise ValueError("invalid AP operand slot encoding")
         return {
             "cc": _vget(w, AP_CC_BITS),
             "sf_raw": sf_raw,
@@ -1446,8 +1508,11 @@ def _decode_family(fam: str, w: List[int], pc: int, length: int) -> Dict[str, ob
             "fence_wait": _vget(w, AP_FWAIT_BITS),
             "lm_off": _vget(w, AP_LM_BITS),
             "barrier_mode": _vget(w, AP_BM_BITS),
-            "op": _vget(w, AP_OP_BITS),
+            "op": op,
             "reinit": bool((w[0] >> 7) & 1),
+            "dst": dst,
+            "lm_index": lm_index,
+            "param": param,
         }
 
     # Remaining families (RLOAD/RSTORE): framed cleanly
@@ -2002,6 +2067,44 @@ def encode_psb_rd(
     _vput(w, PSBRD_DST_BITS, _slot_encode(PSBRD_DST_RANGES, dst))
     _vput(w, PSBRD_POUT_BITS, pout & 0x1F)
     return _pack_elide("PSB_RD", w, 1)
+
+
+def encode_ap(
+    op: ApOp,
+    lm_off: int,
+    *,
+    dst: Reg = REG_NONE,
+    lm_index: Reg = REG_NONE,
+    param: Reg = REG_NONE,
+    barrier: bool = False,
+    cc: CC = CC.EXEC_MASK,
+    fence_set: int = 0,
+    fence_wait: int = 0,
+) -> List[int]:
+    """Encode a CXTP AP (0x28) 32-bit local-memory atomic or workgroup barrier.
+
+    `dst` receives the old value of cs[lm_off + lm_index]. `barrier=True` sets
+    barrier_mode=2 and reinit=1, and is defined for ApOp.INC on a counter.
+    """
+    op = ApOp(op)
+    if not 0 <= lm_off <= 1023:
+        raise ValueError(f"lm_off={lm_off} out of range 0..1023")
+    if (op in (ApOp.INC, ApOp.DEC)) != (param.bank == Bank.NONE):
+        raise ValueError(f"AP {op.name} {'takes no' if op in (ApOp.INC, ApOp.DEC) else 'requires a'} param")
+    if barrier and op != ApOp.INC:
+        raise ValueError("AP workgroup barrier requires ApOp.INC")
+    w = [0x28, 0, 0, 0]
+    _vput(w, AP_CC_BITS, int(cc) & 3)
+    _vput(w, AP_FSET_BITS, fence_set & 0x7)
+    _vput(w, AP_FWAIT_BITS, fence_wait & 0x3)
+    _vput(w, AP_LM_BITS, lm_off)
+    _vput(w, AP_BM_BITS, 2 if barrier else 0)
+    _bit_set(w, 0, 7, barrier)
+    _vput(w, AP_OP_BITS, int(op))
+    _vput(w, AP_DST_BITS, _slot_encode(AP_REG_RANGES, dst))
+    _vput(w, AP_INDEX_BITS, _slot_encode(AP_REG_RANGES, lm_index))
+    _vput(w, AP_PARAM_BITS, _slot_encode(AP_REG_RANGES, param))
+    return _pack_elide("AP", w, 1)
 
 
 def check_usc_self_wait(inst: DecodedInst) -> Optional[Tuple[str, str]]:
